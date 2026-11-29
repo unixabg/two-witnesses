@@ -36,6 +36,7 @@ Safety habits:
     once for several. Copies that nobody takes are simply dropped.
 """
 import argparse
+import collections
 import datetime as dt
 import gzip
 import os
@@ -155,6 +156,42 @@ class NoSave:
 LOG = None
 
 
+class Heartbeats:
+    """a TWN line counts only once its board is plainly alive: its frame number (the line's
+    third field) has gone up since a TWN of it at most HB_LIVE_S earlier. A relaying board can
+    keep a frame of a board that is long gone and send it on again now and then, hours later;
+    the cabled board then prints it as if just heard (the same frame number, the same uptime,
+    each time). Those are left out of the recording and the taps, and counted in listen.log.
+    A board's first TWN (and its first after a restart) waits for its second, a second later."""
+    HB_LIVE_S = 30
+
+    def __init__(self):
+        self.last = {}                  # src -> (frame number, time) of its newest TWN
+        self.stale = collections.Counter()
+
+    def keep(self, line, now):
+        f = line.split(",", 3)
+        try:
+            src, seq = int(f[1]), int(f[2])
+        except (IndexError, ValueError):
+            return True                 # not ours to judge
+        prev = self.last.get(src)
+        if prev is not None and seq == prev[0]:
+            self.stale[src] += 1        # the same frame again: an old one passed on
+            return False
+        self.last[src] = (seq, now)
+        if prev is not None and seq > prev[0] and now - prev[1] <= self.HB_LIVE_S:
+            return True
+        return False                    # first sight (or after a restart, or a long silence): wait
+
+    def said(self):
+        if not self.stale:
+            return ""
+        out = ", ".join(f"board {b} {n}" for b, n in sorted(self.stale.items()))
+        self.stale.clear()
+        return f", old heartbeats left out: {out}"
+
+
 def log(msg):
     line = f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {msg}"
     print(line, flush=True)
@@ -245,6 +282,7 @@ def main():
         log("tap: copying lines to UDP " + ", ".join(f"127.0.0.1:{p}" for _h, p in taps))
     buf = b""
     n_merged = 0
+    beats = Heartbeats()
     n_tw = period_tw = 0
     cpu0 = time.process_time()
     try:
@@ -290,6 +328,8 @@ def main():
                     continue
                 if line.count("CSI_DATA") + sum(line.count(k) for k in TW_KINDS) > 1:
                     n_merged += 1           # bytes were dropped on the way: two lines ran together
+                if line.startswith("TWN,") and not beats.keep(line, now):
+                    continue                # an old heartbeat passed on again (or a board's first)
                 out.write(f"{stamp},{line}\n")
                 if tap is not None:
                     dgram = f"{stamp},{line}".encode()
@@ -318,7 +358,7 @@ def main():
                 cpu = 100 * (time.process_time() - cpu0) / (now - period_start)
                 if period_tw:
                     log(f"10 min: many-board records {period_tw / (now - period_start):.1f}/s, "
-                        f"run-together lines {n_merged}, other lines {n_other}, CPU {cpu:.0f}%")
+                        f"run-together lines {n_merged}, other lines {n_other}, CPU {cpu:.0f}%{beats.said()}")
                 else:
                     log(f"10 min: {period_ok / (now - period_start):.1f}/s, lost {period_lost} of {sent} "
                         f"({100 * period_lost / max(sent, 1):.1f}%), run-together lines {n_merged}, "
@@ -332,7 +372,7 @@ def main():
         out.close()
         sent = n_ok + lost
         log(f"stop: {n_ok} CSI lines, lost {lost} of {sent} ({100 * lost / max(sent, 1):.1f}%)"
-            + (f"; {n_tw} many-board lines (tw_node)" if n_tw else ""))
+            + (f"; {n_tw} many-board lines (tw_node)" if n_tw else "") + beats.said())
         LOG.close()
 
 

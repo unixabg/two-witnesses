@@ -5,6 +5,23 @@ the README has only what you need to run the kit.
 
 ## What changed in v5.7-next (work in progress, on the next branch)
 
+- **listen.py leaves out old heartbeats passed on again.** A night's run
+  showed boards 4 and 5, both unplugged, as heard: 12 and 10 TWN lines over
+  hours, each the same frame number and uptime as the last time those boards
+  ran (one frame, sent on in pairs a second apart, then again an hour
+  later). A board still running keeps a frame of a board that is gone and
+  now and then passes it on; the cabled board prints it as just heard. Now a
+  TWN counts only when its board's frame number has gone up since a TWN of
+  it at most 30 s before: the rest are left out of the recording and the
+  taps (the dashboard), and listen.log's 10-minute line and its stop line
+  say how many, by board ("old heartbeats left out: board 4 2"). A board's
+  first TWN, and its first after a restart, waits for its second, a second
+  later. Checked on a planted stream (a live board, a board restarting, two
+  old frames passed on three times): every old one left out, every live
+  one kept but its first. Older runs keep their lines; the firmware side
+  (a relay should not keep or send on an old frame) is for the next
+  firmware, and this count is how to see it fixed: none left out.
+
 - **vitals.py is now closer_look.py, and says what it does.** Three sitting
   tests settled it. Someone at a desk making small movements (typing, a cup,
   a phone) read "here" on the pair whose line they were on, for most of the
