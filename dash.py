@@ -354,6 +354,29 @@ def mic_words(b, now):
     return f", mic {m[1]:.0f} dB" + (" SOUND" if now - b.get("mic_event", 0) <= 3 else "")
 
 
+MIC_LO, MIC_HI = -90.0, -20.0         # the sound sparkline: quiet room near the bottom, talking near the top
+
+
+def mic_columns(hist, span, width, now=None):
+    """5.0: a board's sound over the last span s in width columns: the loudest level per column,
+    and which columns had a sudden sound, which were silent (no signal)"""
+    now = int(time.time()) if now is None else now
+    step = span / width
+    lvl, sudden, silent = [None] * width, set(), set()
+    for t, level, _usual, _peak, ev, fl in hist:
+        age = now - t
+        if age < 0 or age >= span:
+            continue
+        c = width - 1 - int(age / step)
+        if fl & 0x02:
+            silent.add(c)
+            continue
+        lvl[c] = level if lvl[c] is None else max(lvl[c], level)
+        if ev:
+            sudden.add(c)
+    return lvl, sudden, silent
+
+
 def det_columns(times, span, width, now=None):
     """the columns of a sparkline (span seconds over width columns, newest at the right) that
     hold a second the boards marked a detection (times: whole seconds, computer's clock)"""
@@ -605,6 +628,7 @@ class Screen:
                     ch = sp[c] if sp[c] != " " else self.chars[0]
                     self.put(y, 56 + c, ch, self.color(3) | curses.A_BOLD)
             y += 1
+        y = self.draw_sound(boards, now, span, lbl, sw, y, h)
         y += 1
         if getattr(self, "map_on", False):
             y = self.draw_map(links, y, h, w)
@@ -708,6 +732,46 @@ class Screen:
             p = tw_map.pair(a, b)
             levels[p] = max(levels.get(p, 0), lv)
         return levels
+
+    def draw_sound(self, boards, now, span, lbl, sw, y, h):
+        """5.0: the boards with a microphone on (module 2): level now, the room's usual, the
+        second's peak, and the level over the same span as the links' motion (one line each).
+        Yellow columns: a sudden sound (15 dB over the usual); red: no signal (SILENT)"""
+        mics = [(bid, boards[bid]) for bid in sorted(k for k in boards if isinstance(k, int))
+                if boards[bid].get("mic_hist")]
+        if not mics or y >= h - 3:
+            return y
+        y += 1
+        self.put(y, 1, f"{'sound':7s} {'level':>7s} {'usual':>7s} {'peak':>7s} {'sudden':>9s}", curses.A_BOLD)
+        self.put(y, 56, f"sound, last {lbl} ({MIC_LO:.0f} to {MIC_HI:.0f} dB)", curses.A_BOLD)
+        y += 1
+        for bid, b in mics:
+            if y >= h - 2:
+                break
+            t, level, usual, peak, ev, fl = b["mic_hist"][-1]
+            name = f"board {bid}"
+            if now - t > 5:
+                self.put(y, 1, f"{name:7s}  NO DATA for {now - t:.0f} s (mic off, or the board not heard)",
+                         self.color(3))
+                y += 1
+                continue
+            if fl & 0x02:
+                self.put(y, 1, f"{name:7s}  SILENT: no signal from the microphone (wiring, power?)", self.color(3))
+                y += 1
+                continue
+            recent = sum(1 for r in b["mic_hist"] if now - r[0] < 60 and r[4])
+            loud = now - b.get("mic_event", 0) <= 3
+            self.put(y, 1, f"{name:7s} {level:4.0f} dB {usual:4.0f} dB {peak:4.0f} dB")
+            self.put(y, 33, f"{recent:4d}/min", self.color(2) | curses.A_BOLD if loud else 0)
+            lv, sudden, silent = mic_columns(b["mic_hist"], span, sw, int(now))
+            sp = spark(lv, sw, MIC_LO, MIC_HI, self.chars)
+            self.put(y, 56, sp)
+            for c in sudden:
+                self.put(y, 56 + c, sp[c] if sp[c] != " " else self.chars[0], self.color(2) | curses.A_BOLD)
+            for c in silent:
+                self.put(y, 56 + c, self.chars[0], self.color(3) | curses.A_BOLD)
+            y += 1
+        return y
 
     def draw_csi(self, key, link, y, h, w):
         """the chosen link's CSI, one row per second, newest at the top. Mode 1 "shape": the
@@ -999,10 +1063,14 @@ def run(scr, a):
                                 d = bytes.fromhex(f[7])
                                 if len(d) >= 9:
                                     b = boards.setdefault(int(f[0]), {})
-                                    b["mic"] = (d[0], int.from_bytes(d[1:3], "little", signed=True) / 10, d[7],
-                                                time.time())
+                                    lvl = int.from_bytes(d[1:3], "little", signed=True) / 10
+                                    b["mic"] = (d[0], lvl, d[7], time.time())
                                     if d[7]:
                                         b["mic_event"] = time.time()
+                                    # the sound panel: a second each (time, level, usual, peak, sudden, flags)
+                                    b.setdefault("mic_hist", collections.deque(maxlen=1900)).append(
+                                        (int(time.time()), lvl, int.from_bytes(d[5:7], "little", signed=True) / 10,
+                                         int.from_bytes(d[3:5], "little", signed=True) / 10, d[7], d[0]))
                     elif kind == "TWV":         # 2.2+: board,boot,record number,firmware,build
                         dk = (int(f[0]), int(f[1]), int(f[2]))
                         if dk not in seen:      # a record like any: counts for its board's delivery

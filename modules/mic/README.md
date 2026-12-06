@@ -31,8 +31,13 @@ for one with a microphone wired:
 
 A board keeps it in flash. `tw_setid.py PORT` shows each board's modules
 (`+mic/1:on:L`) and its last second (`mic -62 dBFS`, `mic SILENT`: no signal,
-the wiring or its power). The dashboard shows it with each board: `mic -62 dB`,
-and `SOUND` for 3 s after a sudden sound.
+the wiring or its power). The dashboard shows it with each board (`mic -62 dB`,
+`SOUND` for 3 s after a sudden sound), and a **sound** panel under the links,
+one line per board with its microphone on: the level now, the room's usual
+level, the second's peak, how many seconds of the last minute had a sudden
+sound, and the level over the same span as the links' motion (`+` and `-` change it:
+1, 5, 30 min), from -90 dB (bottom) to -20 dB (top). Yellow columns: a sudden
+sound; red: no signal.
 
 ## What it sends (module 2, subtype 1, once a second while on)
 
