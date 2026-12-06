@@ -10,3 +10,6 @@ __pycache__/
 /firmware/tw_node/managed_components/
 /firmware/tw_node/.tw_config
 /firmware/sim/sim
+/firmware/mic_test/build/
+/firmware/mic_test/sdkconfig
+/firmware/mic_test/sdkconfig.old

@@ -1,0 +1,10 @@
+# mic_test: tw_node's flash layout (the same partition table, so a board's settings in nvs stay
+# where they are), and the printout on both the native USB port and the UART/COM port
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_PARTITION_TABLE_OFFSET=0xa000
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
