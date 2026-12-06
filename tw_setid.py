@@ -46,6 +46,10 @@
     ~/scratch-esp/bin/python tw_setid.py PORT led on|off|bright|test|try ... board N|all
                                                           the same for board N, or every board, over the air
                                                           (2.5; test and try 2.5.1)
+    ~/scratch-esp/bin/python tw_setid.py PORT timekeeper N|lowest   the board that keeps time for every board,
+                                                          while it is heard (lowest: the lowest number heard,
+                                                          the default); "timekeeper" alone shows it (tw_node
+                                                          5.0, every board)
     ~/scratch-esp/bin/python tw_setid.py PORT channel N       the radio channel for every board: 1-11 (2.4 GHz,
                                                           US; tw_node 3.2, every board); "channel" alone shows it
     ~/scratch-esp/bin/python tw_setid.py PORT group N         the group of the board on the cable: 0-255 (0: the
@@ -229,7 +233,7 @@ def status(p, seconds):
                     led[int(f[1])] = tuple(int(x) for x in f[6:10])
                 continue
             if f[0] == "TWS" and len(f) >= 20:
-                seen[int(f[1])] = dict(cable=True, set_seq=int(f[17]), power_q=int(f[18]), radio_q=int(f[19]),
+                seen[int(f[1])] = dict(cable=True, leader=int(f[3]), set_seq=int(f[17]), power_q=int(f[18]), radio_q=int(f[19]),
                                        relay=int(f[20]) if len(f) >= 21 else None, heard=None,
                                        relayed=int(f[21]) if len(f) >= 22 else None,
                                        flags=int(f[23]) if len(f) >= 24 else None,     # 2.1+
@@ -382,6 +386,52 @@ def fw_version(fw):
         return tuple(int(x) for x in fw.split()[1].split(".")[:2])
     except (AttributeError, IndexError, ValueError):
         return None
+
+
+def timekeeper(p, arg):
+    """5.0: show the timekeeper, or name the board that keeps time for every board (0, lowest: the
+    lowest number heard, as before), then check the board on the cable follows it"""
+    st = status(p, 11)
+    if not st:
+        sys.exit("no boards heard: is tw_node running (and nothing else using the port)?")
+    cable = [v for v in st.values() if v["cable"]]
+    if arg is None:
+        if cable and cable[0].get("leader") is not None:
+            print(f"timekeeper now: board {cable[0]['leader']}")
+        return
+    want = 0 if arg in ("lowest", "0") else int(arg) if arg.isdigit() and 1 <= int(arg) <= 16 else None
+    if want is None:
+        sys.exit("timekeeper N (1-16), or timekeeper lowest (the lowest number heard: the default)")
+    old = sorted(b for b, v in st.items() if (fw_version(v.get("fw")) or (0, 0)) < (5, 0))
+    if old:
+        sys.exit(f"{'boards' if len(old) > 1 else 'board'} {', '.join(map(str, old))} "
+                 f"{'do' if len(old) > 1 else 'does'} not run tw_node 5.0 (or did not say): an older board would "
+                 "keep following the lowest number, another clock than the rest. Update every board first.")
+    if want and want not in st:
+        print(f"  note: board {want} is not heard now: the lowest number keeps time until it is")
+    for attempt in range(1, TRIES + 1):
+        p.send(f"TWSET timekeeper {want}")
+        ok = False
+        for line in p.lines(3):
+            if line.startswith("TWERR"):
+                sys.exit(line)
+            if line.startswith("TWOK timekeeper"):
+                print(line)
+                ok = True
+                break
+        if ok:
+            break
+        print(f"  no answer yet (try {attempt} of {TRIES})")
+    else:
+        sys.exit("the board did not take the command: is it tw_node 5.0?")
+    print("every board takes it within a second or two; waiting ...")
+    now = status(p, 11)
+    lead = next((v.get("leader") for v in now.values() if v["cable"]), None)
+    expect = want if want in now else min(now) if now else None
+    if lead is not None and (not want or lead == expect):
+        print(f"done: board {lead} keeps time")
+    else:
+        print(f"the board on the cable follows board {lead}; check again in a few seconds: tw_setid.py PORT timekeeper")
 
 
 def channel(p, arg):
@@ -776,7 +826,7 @@ def main():
     a = sys.argv[1:]
     if not a or len(a) > 8:
         sys.exit(__doc__)
-    words = ("update", "update-key", "detect", "relearn", "mic", "check", "survey", "channel", "power", "relay", "second", "measure-second", "cap", "led", "group", "board")
+    words = ("update", "update-key", "detect", "relearn", "mic", "timekeeper", "check", "survey", "channel", "power", "relay", "second", "measure-second", "cap", "led", "group", "board")
     if len(a) > 1 and a[1] not in words:
         sys.exit(__doc__)                   # e.g. the older "PORT N": the help shows "PORT board N"
     if len(a) > 1 and a[1] == "board" and (len(a) != 3 or not a[2].isdigit()):
@@ -802,6 +852,10 @@ def main():
 
     if len(a) == 2 and a[1] == "check":
         sys.exit(1 if check(p) else 0)
+
+    if len(a) in (2, 3) and a[1] == "timekeeper":     # 5.0
+        timekeeper(p, a[2] if len(a) == 3 else None)
+        return
 
     if len(a) in (2, 3) and a[1] == "channel":
         channel(p, a[2] if len(a) == 3 else None)
@@ -1027,6 +1081,8 @@ def main():
                 group += f", program slot {f[10]}" + (" (new: kept once it has run a minute with its group)"
                                                       if f[11].strip() == "1" else "")
                 group += f", update key {f[12].strip()}" if f[12].strip() != "none" else ", no update key"
+            if len(f) >= 14 and f[13].strip():                  # 5.0: its modules
+                group += f", modules {f[13].strip()}"
             print(f"board {f[1]}, factory address {f[2]}, firmware {f[3]}{psram}{led}{group}")
             print("every board:")
             show(status(p, 11))         # 11 s: every board says its firmware and reports every 5 s, and a

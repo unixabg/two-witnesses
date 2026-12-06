@@ -5,6 +5,41 @@ the README has only what you need to run the kit.
 
 ## What changed in v5.7-next (work in progress, on the next branch)
 
+- **tw_node 5.0: the microphone module, module records, the timekeeper,
+  and a fix for repeated frames.** Over the air from 4.x.
+  - *The microphone* (modules/mic, module 2; docs/MODULES.md stage 4 and 6):
+    an I2S microphone (ICS-43434, INMP441) on GPIO 4, 5, 6 (the menu's), its
+    level, peak, the room's usual level and sudden sounds once a second, 9
+    bytes, never sound. In the kit's image, off on every board until turned
+    on for one (`tw_setid.py PORT mic on [right] board N`, `mic off`). The
+    bench check `firmware/mic_test` came first: a real breakout read about
+    -74 dBFS (45 dB SPL) in a quiet room, steady, on the left slot.
+  - *Module records*: kind 8 (`TWZ`), key 9 (a module's setting), the module
+    list in `TWV` and `TWH` (`+csi/1 +mic/1:off`), hooks `tick` and `state`.
+    `tw_setid.py PORT` shows each board's modules and the microphone's last
+    second; the dashboard shows it with each board (`mic -62 dB`, `SOUND`
+    for 3 s after a sudden one); listen.py keeps TWZ. The simulator's
+    `--mic B,B` sends made-up microphone records (checked: relayed to the
+    exit, printed, shown on the dashboard).
+  - *A board's last frame again is not the board.* The unplugged boards seen
+    "heard" (listen.py's fix, below) were each one frame: the board's very
+    last, its number and uptime, received hours later. A normal frame whose
+    number is the last one heard from that board is now dropped: not heard,
+    not measured (while the board is not active), its records not taken
+    again; TWF counts them (`repeats=`). Checked on a planted case: 200 live
+    frames, then the last again an hour later: dropped, the board not heard;
+    the board back, restarted: heard. What passes the frame on is still
+    unknown; listen.py's filter stays for 4.x boards.
+  - *The timekeeper* (network key 22): `tw_setid.py PORT timekeeper N` names
+    the board that keeps time while it is heard (the cabled one, say, if it
+    is not the lowest number); when it is not heard the lowest does, and it
+    takes over again when back; `timekeeper lowest` is the default, as before.
+    Every board must run 5.0 (tw_setid.py refuses otherwise: a 4.x board
+    would follow the lowest, another clock). The simulator, 4 boards: given
+    board 3 at 20 s, the timekeeper moved to 3; board 3 off 60-80 s, back to
+    1, then 3 again; every link 99.7% or better.
+  - The image: 0xd3a40 bytes (45% of a program slot free).
+
 - **listen.py leaves out old heartbeats passed on again.** A night's run
   showed boards 4 and 5, both unplugged, as heard: 12 and 10 TWN lines over
   hours, each the same frame number and uptime as the last time those boards

@@ -181,8 +181,14 @@
 #define TW_K_MEASURE        19          /* network: measure-second, 1 byte (0 off, 1 on) */
 #define TW_K_CAP            20          /* network: at most N records a frame, 1 byte (0: no cap) */
 #define TW_K_CHANNEL        21          /* network (3.2): the radio channel, 1 byte (TW_CHAN_*) */
+#define TW_K_TIMEKEEPER     22          /* network (5.0): the board that keeps time, 1 byte (1..16; 0, or
+                                           never given: the lowest number heard, as before). While it
+                                           is heard it keeps time; when it is not, the lowest heard
+                                           does. Every board must know it (5.0): a 4.x board in the
+                                           group would follow the lowest, another clock */
 #define TW_K_NET_FIRST      TW_K_POWER
-#define TW_K_NET_N          6           /* 3.2: 6 (the channel); 3.0-3.1 boards know the first 5 */
+#define TW_K_NET_N          7           /* 5.0: 7 (the timekeeper); 3.2: 6 (the channel); 3.0-3.1 boards
+                                           know the first 5 */
 #define TW_K_NET_FLAGS_N    5           /* power and the setting flags: what TWN's settings need */
 
 /* 3.2: the channel. Every board of a network shares one; the channel key spreads like any network
@@ -437,6 +443,7 @@ typedef struct tw_node {
     uint8_t  set_power;                     /* quarter dBm, 0 = never set (full power) */
     uint8_t  set_flags;                     /* TW_SET_* */
     uint8_t  set_channel;                   /* 3.2: the channel key's value (the network's channel) */
+    uint8_t  set_timekeeper;                /* 5.0: the timekeeper key's value (0: the lowest heard) */
     /* 3.2: the radio's channel (tw_chan_step): home, the one it works on; a switch waiting; a scan */
     uint8_t  chan_home, chan_target, chan_wait, chan_changed;
     uint8_t  scan_on, scan_ch, scan_found;
@@ -472,6 +479,7 @@ typedef struct tw_node {
     tw_seen_t seen[TW_MAX_NODES + 1];
     /* counters */
     uint32_t n_tx, n_rx_frames, n_bad_frames, n_meas, n_dup, n_dropped, n_relayed_out, n_relay_full;
+    uint32_t n_repeat_frames;               /* 5.0: frames that were a board's last one again (tw_repeat_frame) */
     uint32_t rng;
     /* extra frames (tw_node 2.1) */
     uint32_t slot_no;                       /* one number per normal frame this board built */
@@ -552,7 +560,9 @@ void     tw_init(tw_node_t *n, uint8_t id, uint8_t is_exit, uint32_t seed);
 /* call when a valid frame arrives (rx_local_us: our local clock at reception) */
 /* start_local_us (2.3): when the frame started on the air by our clock, from the radio's own
    receive time; 0 = not known (then the receive callback's time and the frame's length are used) */
-void     tw_note_frame(tw_node_t *n, const tw_hdr_t *h, uint32_t rx_local_us, uint32_t start_local_us);
+/* 5.0: 1 if it is a repeat (tw_repeat_frame): the caller drops it (its records were taken before) */
+int      tw_note_frame(tw_node_t *n, const tw_hdr_t *h, uint32_t rx_local_us, uint32_t start_local_us);
+int      tw_repeat_frame(const tw_node_t *n, uint8_t src, uint32_t seq);
 /* 2.3: our normal frame, stamped for stamp_local_us and len bytes long, had its send-done at
    done_local_us: its delay goes into our next headers (byte 18) */
 void     tw_note_sent_normal(tw_node_t *n, uint32_t stamp_local_us, uint32_t done_local_us, int len);
@@ -619,6 +629,8 @@ int      tw_chan_partner(uint8_t ch);
 void     tw_chan_init(tw_node_t *n, uint32_t now);
 /* given at this board (the computer asked): every board, its next generation. 0, or -1 if not valid */
 int      tw_set_channel(tw_node_t *n, uint8_t ch);
+/* 5.0: the timekeeper key, for every board (0: the lowest number heard); -1 if not 0..16 */
+int      tw_set_timekeeper(tw_node_t *n, uint8_t tk);
 /* call often (every frame or so): the channel the radio should be on now; *quiet set while it is
    looking for the others (do not send then). A switch to home sets chan_changed (keep it in flash) */
 uint8_t  tw_chan_step(tw_node_t *n, uint32_t now, int *quiet);

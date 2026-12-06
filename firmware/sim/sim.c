@@ -13,7 +13,7 @@
  *       [--block 2-1@10-50@0.75,...] [--setrelay 30@off,60@on] [--rxerr 0.01]
  *       [--set 0@cap=3,0@second=off,...] [--late measured] [--fix ahead,hwrx,cb]
  *       [--update T@TARGET:SIZE] [--still A-B] [--walk A-B[@X-Y]] [--sit A-B[@X-Y][:AMP]]
- *       [--breathe A-B[@X-Y][:BPM[:AMP]]] [--mic B[,B...]]
+ *       [--breathe A-B[@X-Y][:BPM[:AMP]]] [--mic B[,B...]]  (5.0: the timekeeper key: --give T@0:22:B:GEN)
  *
  * --update T@TARGET:SIZE (4.0): at T seconds the computer has given the first exit a program of
  * SIZE bytes (made up), and it sends it to TARGET (0: every board of its group) over the air. A
@@ -606,7 +606,7 @@ int main(int argc, char **argv)
                 /* --fix hwrx (tw_node 2.3): the clock from the frame's start by the radio's own receive
                    time, as the board knows it: the offset to its clock is learned from the CSI
                    callbacks, so it comes out late by their least delay */
-                tw_note_frame(&r->st, &h, cb_l, fix_hwrx ? hw_l + (uint32_t)csi_lo : 0u);
+                if (tw_note_frame(&r->st, &h, cb_l, fix_hwrx ? hw_l + (uint32_t)csi_lo : 0u)) continue;   /* 5.0 */
                 int8_t csi[CSI_LEN];
                 make_csi(id, h.src, busy_until, csi);
                 int compact = __builtin_popcount(tw_active(&r->st, cb_l)) > TW_FULL_MAX_ACTIVE;

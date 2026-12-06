@@ -7,9 +7,18 @@ cabled to a computer prints everything (its own measurements and those relayed
 to it), so the other boards need only a power bank.
 
 ```
-fe19989151df3675f9ae11c1f09148d95954601073682849340f265def04efdd  tw_node-s3-ch11.bin
+1dd955bde260e59d29a6c1e839a65dc93ca9d4f05b0979cca8067fefc5a3501b  tw_node-s3-ch11.bin
 ```
-Firmware tw_node 4.7: the detection hold, over the air from 4.x. While a
+Firmware tw_node 5.0: modules on the air, over the air from 4.x. The
+microphone module is built in and off on every board until turned on for a
+board with a microphone wired (tw_setid.py PORT mic on board N; it sends a
+few numbers a second, never sound: modules/mic/README.md); module records
+(TWZ) and settings (key 9); each board says its modules (TWV, TWH). A board's
+last frame passed on again later is no longer taken for the board (unplugged
+boards seemed heard). The timekeeper can be named (tw_setid.py PORT
+timekeeper N; every board must run 5.0 first). 4.x boards in the group relay
+5.0's new records and ignore its new settings.
+4.7: the detection hold, over the air from 4.x. While a
 link is detecting, its quiet level does not rise for up to 30 minutes
 (tw_setid.py PORT detect hold MIN|off [board N|all]): someone sitting and
 working by a link stays detected. Nothing else changes.
@@ -177,7 +186,7 @@ Board on the native USB port, in download mode (hold BOOT, tap RST, release BOOT
 Tap RST. Then check who it is (it says hello every 10 s):
 ```
 ~/scratch-esp/bin/python tw_setid.py /dev/ttyACM0
-# -> board 16, factory address 30:30:f9:xx:xx:xx, firmware tw_node 4.7, PSRAM 8 MB, LED off, group 0, program slot ota_0, no update key
+# -> board 16, factory address 30:30:f9:xx:xx:xx, firmware tw_node 5.0, PSRAM 8 MB, LED off, group 0, program slot ota_0, no update key
 ```
 A new board says it is board 16 and needs a number:
 `~/scratch-esp/bin/python tw_setid.py /dev/ttyACM0 board 1` (then 2, 3, ... for the
@@ -202,7 +211,7 @@ dd if=tw_node-s3-ch11.bin of=/tmp/tw_node-app.bin bs=4096 skip=32
 (no erase-flash; flash_board.sh does the same). Back to 3.5 the same way,
 with 3.5's image (in a clone: ``git show $(git log -1 --format=%h --grep='tw_node 3.5: version and
 image'):tw_node-s3-ch11.bin > tw_node-3.5.bin``). Tap RST; `tw_setid.py /dev/ttyACM0` should say
-`firmware tw_node 4.7` with the board's old number (and, once all are done,
+`firmware tw_node 5.0` with the board's old number (and, once all are done,
 every board's firmware). Then give it your update key:
 `tw_setid.py /dev/ttyACM0 update-key`. If it says board 16, write
 the whole image as above and set the number again. `tw_setid.py` tries up to three times and

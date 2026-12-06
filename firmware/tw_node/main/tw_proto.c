@@ -116,7 +116,9 @@ uint8_t tw_period_ms(const tw_node_t *n, uint32_t now)
 
 void tw_update_roles(tw_node_t *n, uint32_t now)
 {
-    uint8_t new_leader = lowest(tw_active(n, now));
+    uint16_t active = tw_active(n, now);
+    uint8_t want = n->set_timekeeper;           /* 5.0: the timekeeper key, while that board is heard */
+    uint8_t new_leader = (valid_id(want) && (active & bit_of(want))) ? want : lowest(active);
     if (new_leader != n->leader) {
         n->leader_changes++;
         n->n_cand = 0;
@@ -131,8 +133,9 @@ void tw_update_roles(tw_node_t *n, uint32_t now)
 }
 
 /* the network settings as the transport's keys (TW_K_POWER..TW_K_CAP) */
-static void net_values(uint8_t power, uint8_t f, uint8_t chan, uint8_t v[TW_K_NET_N])
+static void net_values(uint8_t power, uint8_t f, uint8_t chan, uint8_t tk, uint8_t v[TW_K_NET_N])
 {
+    v[6] = tk;                                      /* 5.0 */
     v[5] = chan;                                    /* 3.2 */
     v[0] = power;
     v[1] = (f & TW_SET_RELAY_OFF) ? 0 : 1;
@@ -172,6 +175,9 @@ static void net_apply(tw_node_t *n)
     if (tw_chan_valid(v[5])) {
         n->set_channel = v[5];                      /* 3.2: tw_chan_step moves the radio, later */
     }
+    if (v[6] <= TW_MAX_NODES) {
+        n->set_timekeeper = v[6];                   /* 5.0: tw_update_roles takes it, within a second */
+    }
     if (power != n->set_power || flags != n->set_flags) {
         n->set_power = power;
         n->set_flags = flags;
@@ -191,7 +197,7 @@ static uint8_t gen_next(uint8_t g)
 static void net_give(tw_node_t *n, uint8_t power, uint8_t flags, uint8_t chan)
 {
     uint8_t v[TW_K_NET_N];
-    net_values(power, flags, chan, v);
+    net_values(power, flags, chan, n->set_timekeeper, v);
     for (int i = 0; i < TW_K_NET_N; i++) {
         uint8_t k = (uint8_t)(TW_K_NET_FIRST + i);
         if (!n->set_len[k] || n->set_val[k][0] != v[i]) {
@@ -203,7 +209,7 @@ static void net_give(tw_node_t *n, uint8_t power, uint8_t flags, uint8_t chan)
 void tw_net_init(tw_node_t *n, const uint8_t gen[TW_K_NET_N])
 {
     uint8_t v[TW_K_NET_N];
-    net_values(n->set_power, n->set_flags, n->set_channel, v);
+    net_values(n->set_power, n->set_flags, n->set_channel, n->set_timekeeper, v);
     for (int i = 0; i < TW_K_NET_N; i++) {
         tw_setting_init(n, (uint8_t)(TW_K_NET_FIRST + i), &v[i], 1, gen ? gen[i] : 0);
     }
@@ -257,6 +263,15 @@ int tw_set_channel(tw_node_t *n, uint8_t ch)
         return -1;
     }
     net_give(n, n->set_power ? n->set_power : TW_POWER_MAX_Q, n->set_flags, ch);
+    return 0;
+}
+
+int tw_set_timekeeper(tw_node_t *n, uint8_t tk)
+{
+    if (tk > TW_MAX_NODES) {
+        return -1;
+    }
+    tw_setting_give_(n, TW_SET_ALL, TW_K_TIMEKEEPER, &tk, 1, gen_next(n->set_gen[TW_K_TIMEKEEPER]));
     return 0;
 }
 
@@ -343,10 +358,19 @@ void tw_set_relay(tw_node_t *n, int on)
     tw_set_flags(n, TW_SET_RELAY_OFF, on ? 0 : TW_SET_RELAY_OFF);
 }
 
-void tw_note_frame(tw_node_t *n, const tw_hdr_t *h, uint32_t rx_local, uint32_t start_local)
+/* 5.0: a board's normal frame whose number is the last one heard from it: the same frame again,
+   not a new one. Unplugged boards were seen "heard" again hours later, by their very last frame
+   (its number, its uptime), now and then: something passed it on. It is not the board: neither
+   heard, nor measured, nor its records (they were taken the first time) */
+int tw_repeat_frame(const tw_node_t *n, uint8_t src, uint32_t seq)
+{
+    return valid_id(src) && n->heard[src] && n->hear_seq[src] == seq;
+}
+
+int tw_note_frame(tw_node_t *n, const tw_hdr_t *h, uint32_t rx_local, uint32_t start_local)
 {
     if (!valid_id(h->src) || h->src == n->id) {
-        return;
+        return 0;
     }
     n->n_rx_frames++;
     n->last_frame_us = rx_local;                    /* 3.2: someone is here (tw_chan_step) */
@@ -365,7 +389,11 @@ void tw_note_frame(tw_node_t *n, const tw_hdr_t *h, uint32_t rx_local, uint32_t 
                 n->c_xheard[s]++;
             }
         }
-        return;
+        return 0;
+    }
+    if (tw_repeat_frame(n, s, h->seq)) {
+        n->n_repeat_frames++;                       /* 5.0: the same frame again: not heard */
+        return 1;
     }
     if (n->c_frames[s] < 0xffff) {
         n->c_frames[s]++;
@@ -392,7 +420,7 @@ void tw_note_frame(tw_node_t *n, const tw_hdr_t *h, uint32_t rx_local, uint32_t 
     n->heard_us[h->src] = rx_local;
     tw_update_roles(n, rx_local);
     if (h->src != n->leader) {
-        return;
+        return 0;
     }
     /* the leader's clock: its frame says "net_us" when it was built, and rx_local is when it had
        been received, i.e. its end: add its own time on the air (2.2: from its length; before, a
@@ -425,6 +453,7 @@ void tw_note_frame(tw_node_t *n, const tw_hdr_t *h, uint32_t rx_local, uint32_t 
     n->lead_active = (uint16_t)(h->active | bit_of(h->src));
     n->lead_period_ms = h->period_ms;
     n->lead_heard_us = rx_local;
+    return 0;
 }
 
 /* slot: fixed by the board number, so two boards can never pick the same one, whatever
@@ -983,6 +1012,7 @@ int tw_key_class(uint8_t key)
     case TW_K_MEASURE:
     case TW_K_CAP:
     case TW_K_CHANNEL:
+    case TW_K_TIMEKEEPER:
         return TW_KC_NETWORK;
     default:
         return 0;
@@ -1685,6 +1715,9 @@ const tw_rec_t *tw_add_measurement(tw_node_t *n, uint32_t now, uint8_t tx, uint3
         if (!(n->set_flags & TW_SET_MEASURE_EXTRA)) {
             return NULL;                            /* counted only: one measurement per period */
         }
+    }
+    else if (tw_repeat_frame(n, tx, txseq) && !fresh(n, now, tx)) {
+        return NULL;                                /* 5.0: a gone board's last frame, again */
     }
     if ((kflags & TW_KIND_RXERR) && valid_id(tx) && n->c_rxerr[tx] < 0xffff) {
         n->c_rxerr[tx]++;

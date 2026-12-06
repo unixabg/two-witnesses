@@ -82,7 +82,7 @@
 
 /* the version: also in ../version.txt (ESP-IDF's program description, which the update's check names:
    keep the two the same) */
-#define FW_VERSION              "tw_node 4.7"
+#define FW_VERSION              "tw_node 5.0"
 #define TW_CHANNEL              11      /* 3.2: the channel of a board with nothing in its flash */
 #define TW_COUNTRY              "US"    /* the radio's regulatory country: its channels and power limits */
 #define TW_PHYMODE              WIFI_PHY_MODE_HT40
@@ -306,14 +306,16 @@ static void save_group(uint8_t g)
 static void load_settings(void)
 {
     nvs_handle_t h;
-    uint8_t seq = 0, pwr = 0, flg = 0, chan = 0;
+    uint8_t seq = 0, pwr = 0, flg = 0, chan = 0, tk = 0;
     if (nvs_open("tw", NVS_READONLY, &h) == ESP_OK) {
         nvs_get_u8(h, "pseq", &seq);
         nvs_get_u8(h, "pwr", &pwr);
         nvs_get_u8(h, "rflg", &flg);
         nvs_get_u8(h, "chan", &chan);   /* 3.2 */
+        nvs_get_u8(h, "tk", &tk);       /* 5.0: the timekeeper key's value */
         nvs_close(h);
     }
+    s_node.set_timekeeper = tk <= TW_MAX_NODES ? tk : 0;
     s_node.set_channel = tw_chan_valid(chan) ? chan : TW_CHANNEL;
     if (pwr >= TW_POWER_MIN_Q && pwr <= TW_POWER_MAX_Q) {
         s_node.set_seq = seq;
@@ -673,7 +675,9 @@ static void handle(ev_t *ev)
         }
         /* 2.3: the clock from when the frame started on the air (the radio's own receive time),
            not from this callback, which comes about 0.4 ms after the CSI callback */
-        tw_note_frame(&s_node, &h, ev->local_us, (kok && ev->f.rx_ts) ? ev->f.rx_ts + (uint32_t)k : 0u);
+        if (tw_note_frame(&s_node, &h, ev->local_us, (kok && ev->f.rx_ts) ? ev->f.rx_ts + (uint32_t)k : 0u)) {
+            return;                         /* 5.0: a board's last frame again: not heard, nothing taken */
+        }
         if (h.src >= 1 && h.src <= TW_MAX_NODES && !(h.flags & TW_F_EXTRA)) {
             s_last_hdr[h.src] = h;
         }
@@ -857,7 +861,8 @@ static void led_save(void);
 static void led_start(void);
 
 /* 2.6: the network keys' generations, kept in flash (their values as the settings, "pwr" and "rflg") */
-static const char *NET_NVS[TW_K_NET_N] = {"ngp", "ngr", "ngs", "ngm", "ngc", "ngh"};   /* 3.2: "ngh" */
+static const char *NET_NVS[TW_K_NET_N] = {"ngp", "ngr", "ngs", "ngm", "ngc", "ngh", "ngt"};   /* 3.2: "ngh";
+                                                                                         5.0: "ngt" */
 
 static void net_load(void)
 {
@@ -880,6 +885,7 @@ static void net_save(void)
             nvs_set_u8(h, NET_NVS[i], s_node.set_gen[TW_K_NET_FIRST + i]);
         }
         nvs_set_u8(h, "chan", s_node.set_channel);     /* 3.2: the channel key's value (where it starts) */
+        nvs_set_u8(h, "tk", s_node.set_timekeeper);    /* 5.0: the timekeeper key's value */
         nvs_commit(h);
         nvs_close(h);
     }
@@ -1704,6 +1710,21 @@ static void poll_commands(void)
                     k = snprintf(msg, sizeof(msg), "TWERR channel must be %d..%d\n", TW_CHAN_FIRST, TW_CHAN_LAST);
                 }
                 out_wait(msg, k);
+            } else if (n && sscanf(cmd, "TWSET timekeeper %d", &id) == 1) {
+                /* 5.0: the timekeeper, for every board (0: the lowest number heard, as before) */
+                char msg[160];
+                int k;
+                if (id >= 0 && id <= 255 && tw_set_timekeeper(&s_node, (uint8_t)id) == 0) {
+                    led_apply();
+                    k = id ? snprintf(msg, sizeof(msg), "TWOK timekeeper board %d, given to every board, setting "
+                                      "%u: it keeps time while it is heard\n", id, s_node.set_seq)
+                           : snprintf(msg, sizeof(msg), "TWOK timekeeper the lowest number heard, given to every "
+                                      "board, setting %u\n", s_node.set_seq);
+                } else {
+                    k = snprintf(msg, sizeof(msg), "TWERR timekeeper 0..%d (0: the lowest number heard)\n",
+                                 TW_MAX_NODES);
+                }
+                out_wait(msg, k);
             } else if (n && !strncmp(cmd, "TWSET survey", 12)) {
                 /* 3.1: the channel survey, for every board at once (generation G: the computer chooses
                    it, one more than the boards report) */
@@ -1961,7 +1982,7 @@ static void work_task(void *arg)
                 k += snprintf(line + k, sizeof(line) - (size_t)k,
                               ",tx_at=%s,tx_radio=%s,x_wake=%s,x_radio=%s,tx_len=%s,x_len=%s,"
                               "core0=%u,core1=%u,heap_min=%lu,psram_free=%lu,build=%s,rxcb=%s,rx_k=%ld,"
-                              "extra_late=%lu,x_cb=%lu,x_task=%lu,x_refused=%lu,ovh=%ld/%ld\n",
+                              "extra_late=%lu,x_cb=%lu,x_task=%lu,x_refused=%lu,ovh=%ld/%ld,repeats=%lu\n",
                               tstat_text(&s_t_at, b1, sizeof(b1)), tstat_text(&s_t_radio, b2, sizeof(b2)),
                               tstat_text(&s_t_wake, b3, sizeof(b3)), tstat_text(&s_t_xradio, b4, sizeof(b4)),
                               tstat_text(&s_t_len, b5, sizeof(b5)), tstat_text(&s_t_xlen, b6, sizeof(b6)),
@@ -1970,7 +1991,8 @@ static void work_task(void *arg)
                               (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                               tstat_text(&s_t_build, b7, sizeof(b7)), tstat_text(&s_t_rxcb, b8, sizeof(b8)),
                               (long)rxk, (unsigned long)s_node.n_extra_late, (unsigned long)s_x_cb,
-                              (unsigned long)s_x_task, (unsigned long)s_x_refused, (long)s_ovh, (long)s_ovh_dev);
+                              (unsigned long)s_x_task, (unsigned long)s_x_refused, (long)s_ovh, (long)s_ovh_dev,
+                              (unsigned long)s_node.n_repeat_frames);     /* 5.0: a board's last frame again */
             }
             out(line, k);
         }
