@@ -13,7 +13,7 @@
  *       [--block 2-1@10-50@0.75,...] [--setrelay 30@off,60@on] [--rxerr 0.01]
  *       [--set 0@cap=3,0@second=off,...] [--late measured] [--fix ahead,hwrx,cb]
  *       [--update T@TARGET:SIZE] [--still A-B] [--walk A-B[@X-Y]] [--sit A-B[@X-Y][:AMP]]
- *       [--breathe A-B[@X-Y][:BPM[:AMP]]]
+ *       [--breathe A-B[@X-Y][:BPM[:AMP]]] [--mic B[,B...]]
  *
  * --update T@TARGET:SIZE (4.0): at T seconds the computer has given the first exit a program of
  * SIZE bytes (made up), and it sends it to TARGET (0: every board of its group) over the air. A
@@ -113,6 +113,10 @@ typedef struct {
 static simnode_t N_[MAXN + 1];
 static int n_nodes = 3, realtime = 0, exits[MAXN + 1];
 static int no_csi;                      /* --no-csi: without the CSI sensing module (docs/MODULES.md) */
+static int mic_on[MAXN + 1];            /* --mic B,B: those boards send the microphone module's record
+                                           (module 2, subtype 1) once a second, a made-up quiet room
+                                           with a sudden sound now and then (docs/MODULES.md) */
+static uint32_t mic_sec[MAXN + 1];
 static double seconds = 60, p_loss = 0.05, p_rxerr = 0, t0_unix;
 static double walk_a = 30e6, walk_b = 40e6;    /* planted walk across the 1-2 link (--walk A-B seconds) */
 static int walk_x = 1, walk_y = 2;              /* 4.3: --walk A-B@X-Y: across link X-Y instead */
@@ -282,6 +286,15 @@ static int parse_args(int argc, char **argv, char *kill_spec, char *exit_spec, u
         else if (!strcmp(argv[i], "--seed") && i + 1 < argc) *seed = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--realtime")) realtime = 1;
         else if (!strcmp(argv[i], "--no-csi")) no_csi = 1;     /* 5.0: the core alone (docs/MODULES.md) */
+        else if (!strcmp(argv[i], "--mic") && i + 1 < argc) {    /* 5.0: module records (TWZ) */
+            for (char *p = argv[++i]; *p;) {
+                int b = atoi(p);
+                if (b < 1 || b > MAXN) { fprintf(stderr, "--mic B[,B...]\n"); return -1; }
+                mic_on[b] = 1;
+                while (*p && *p != ',') p++;
+                if (*p == ',') p++;
+            }
+        }
         else if (!strcmp(argv[i], "--no-hdr-set")) ;      /* 2.6's test; 3.0: always so */
         else if (!strcmp(argv[i], "--give") && i + 1 < argc) {
             for (char *p = argv[++i]; *p && n_give < MAXGIVE;) {
@@ -742,6 +755,19 @@ int main(int argc, char **argv)
             for (const tw_rec_t *a; (a = tw_aux_record(&s->st, lnow)) != NULL;) {    /* firmware: once a second */
                 char line[600];
                 if (s->exit && tw_format_record(a, line, sizeof(line)) > 0) emit(tx_t, line);
+            }
+            if (mic_on[who] && lnow / 1000000u != mic_sec[who]) {   /* 5.0: as tw_mod_mic.c's tick */
+                mic_sec[who] = lnow / 1000000u;
+                int ev = ur(0, 1) < 0.1;                            /* a sudden sound, a second in ten */
+                int16_t lvl = (int16_t)(ev ? -380 + (int)ur(-30, 30) : -720 + (int)ur(-15, 15));
+                int16_t pk = (int16_t)(lvl + 120), us = -725;
+                uint8_t d[9] = {(uint8_t)(ev ? 0x04 : 0), (uint8_t)lvl, (uint8_t)((uint16_t)lvl >> 8),
+                                (uint8_t)pk, (uint8_t)((uint16_t)pk >> 8), (uint8_t)us, (uint8_t)((uint16_t)us >> 8),
+                                (uint8_t)(ev ? 3 : 0), 10};
+                tw_rec_t *r = tw_queue_module(&s->st, lnow, 2, 1, d, sizeof(d));
+                r->txseq = mic_sec[who];
+                char line[600];
+                if (s->exit && tw_format_record(r, line, sizeof(line)) > 0) emit(tx_t, line);
             }
             len = tw_build_frame(&s->st, lnow, frame, TW_MAX_PAYLOAD);
             if (late && len > 0) {

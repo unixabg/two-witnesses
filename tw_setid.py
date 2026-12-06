@@ -15,6 +15,11 @@
                                                           default 30): someone sitting and working stays
                                                           detected; past it, a lasting change is learned
                                                           as usual (off: as before 4.7; tw_node 4.7)
+    ~/scratch-esp/bin/python tw_setid.py PORT mic on [right] [board N|all]   the microphone module: on, reading
+                                                          the left slot (its SEL/LR pin to GND) or the right
+                                                          (to 3V3); the sound level once a second, never
+                                                          sound (tw_node 5.0, a build with it: the kit's has)
+    ~/scratch-esp/bin/python tw_setid.py PORT mic off [board N|all]   off (the default on every board)
     ~/scratch-esp/bin/python tw_setid.py PORT relearn [board N|all]    learn every link's quiet level again
                                                           (60 s; after moving a board, once you step away)
     ~/scratch-esp/bin/python tw_setid.py PORT check           listen 30 s and report problems: two boards with one
@@ -127,6 +132,7 @@ K_POWER_OWN = 10                                  # 4.6: a board's own transmit 
 K_DETECT, K_RELEARN = 6, 7                       # 3.4: each board's detection threshold (x10); relearn
 K_DETECT_HOLD = 11                                # 4.7: its detection hold (minutes, 0 none)
 K_DETECT_LOW = 8                                 # 3.5: its steadier-than-quiet threshold (x10, 0 off)
+K_MODULE = 9                                     # 5.0: a module's setting (module id, its own key, value)
 SURVEY_CHANNELS = {"2.4 GHz": range(1, 12)}      # 3.1: what a survey covers (US); a band adds a row
 OUR_PAIR = (11, 7)                               # the firmware's channel: 11, its 40 MHz partner below
 CHANNELS = {"2.4 GHz (US)": range(1, 12)}        # 3.2: what "channel N" accepts; a band adds a row
@@ -197,7 +203,7 @@ def status(p, seconds):
     """what every board reports: TWS for the board on the cable, TWN for each board it hears.
     -> {board: dict(set_seq, power_q, relay, heard, cable, fw)}. fw: what the board says it runs
     (tw_node 2.2+: TWV, every 5 s; None if it did not say in time)"""
-    seen, fw, led, keys, net = {}, {}, {}, {}, {}
+    seen, fw, led, keys, net, mods, mic = {}, {}, {}, {}, {}, {}, {}
     for line in p.lines(seconds):
         f = line.split(",")
         try:
@@ -210,8 +216,15 @@ def status(p, seconds):
                             16 <= int(q[1]) <= 20:
                         net.setdefault(int(f[1]), {})[int(q[1])] = int(q[5][:2], 16) if q[5] else 0
                 continue
+            if f[0] == "TWZ" and len(f) >= 9 and f[4] == "2" and f[5] == "1":   # 5.0: the microphone's level
+                d = bytes.fromhex(f[8])
+                if len(d) >= 9:
+                    mic[int(f[1])] = (d[0], int.from_bytes(d[1:3], "little", signed=True) / 10, d[7])
+                continue
             if f[0] == "TWV" and len(f) >= 6:
                 fw[int(f[1])] = f"{f[4]} (built {f[5]})"
+                if len(f) == 7 and f[6].startswith("+"):     # 5.0: its modules (+name/version[:state])
+                    mods[int(f[1])] = f[6]
                 if len(f) >= 10:                    # 2.5+: its LED pin, brightness, generations
                     led[int(f[1])] = tuple(int(x) for x in f[6:10])
                 continue
@@ -247,6 +260,8 @@ def status(p, seconds):
         b["keys"] = keys.get(k, {})
         b["led"] = led.get(k)
         b["fw"] = fw.get(k)
+        b["modules"] = mods.get(k)
+        b["mic"] = mic.get(k)
         b["fw_known"] = bool(fw)        # someone said: a board that did not is older (or missed)
     return seen
 
@@ -306,6 +321,12 @@ def show(seen):
                 relay += (f" ({b['lows']:,} steadier since it started, {b['lows_kept']:,} became its quiet"
                           + (f", {b['relearned']:,} links learned quiet again after a busy start"
                              if b.get("relearned") else "") + ")")
+        if b.get("modules"):                        # 5.0: its modules, and the microphone's last second
+            relay += f", modules {b['modules']}"
+            if b.get("mic"):
+                fl, lvl, ev = b["mic"]
+                relay += (", mic SILENT (no signal: wiring, power?)" if fl & 0x02 else
+                          f", mic {lvl:.0f} dBFS" + (f" ({ev} sudden)" if ev else ""))
         if b.get("led"):
             pin, br = b["led"][:2]
             relay += f", LED on GPIO {pin} (brightness {br})" if pin else ", LED off"
@@ -604,6 +625,26 @@ def board_key_args(a):
     return f"TWSET detect {round(x * 10)}", K_DETECT, target, f"detect {x:.1f}x", "detect"
 
 
+def mic_args(a):
+    """5.0: mic on [right] / mic off [board N|all] -> board_key()'s arguments: the board's whole
+    microphone state (on, slot), as one module setting (key 9)"""
+    rest, target = a[2:], None
+    if len(rest) >= 2 and rest[-2] == "board":
+        t = rest[-1]
+        if t == "all":
+            target = 0
+        elif t.isdigit() and 1 <= int(t) <= 16:
+            target = int(t)
+        else:
+            sys.exit("board N (1-16) or board all")
+        rest = rest[:-2]
+    if rest in (["on"], ["on", "left"], ["on", "right"], ["off"]):
+        on, right = rest[0] == "on", rest[-1] == "right"
+        what = f"mic on ({'right' if right else 'left'} slot)" if on else "mic off"
+        return f"TWSET mic {int(on)} {int(right)}", K_MODULE, target, what, "mic", (5, 0)
+    sys.exit("mic on [right] [board N|all], or mic off [board N|all]")
+
+
 def survey_parse(f):
     """a TWU line (3.1): (board, generation, {channel: (busy %, frames, loudest, mean, noise)})"""
     out = {}
@@ -735,7 +776,7 @@ def main():
     a = sys.argv[1:]
     if not a or len(a) > 8:
         sys.exit(__doc__)
-    words = ("update", "update-key", "detect", "relearn", "check", "survey", "channel", "power", "relay", "second", "measure-second", "cap", "led", "group", "board")
+    words = ("update", "update-key", "detect", "relearn", "mic", "check", "survey", "channel", "power", "relay", "second", "measure-second", "cap", "led", "group", "board")
     if len(a) > 1 and a[1] not in words:
         sys.exit(__doc__)                   # e.g. the older "PORT N": the help shows "PORT board N"
     if len(a) > 1 and a[1] == "board" and (len(a) != 3 or not a[2].isdigit()):
@@ -743,6 +784,8 @@ def main():
     if len(a) == 3 and a[1] == "board" and not 1 <= int(a[2]) <= 16:
         sys.exit("board number must be 1..16")
     bk = board_key_args(a) if len(a) >= 2 and a[1] in ("detect", "relearn") else None
+    if len(a) >= 2 and a[1] == "mic":                # 5.0: the microphone module (key 9)
+        bk = mic_args(a)
     up = update_args(a) if len(a) >= 2 and a[1] in ("update", "update-key") else None
     p = Port(a[0])
 

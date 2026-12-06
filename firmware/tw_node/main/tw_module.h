@@ -32,6 +32,11 @@ typedef struct tw_module {
     /* the LED, once a second, when nothing of the core's shows: its color in c (0 0 0: none);
        returns 1 to show a short white flash first */
     int  (*led)(const tw_node_t *n, uint8_t bright, uint8_t c[3]);
+    /* 5.0: once a second, after the core's own records: a module record it queued
+       (tw_queue_module), which an exit prints; NULL for none */
+    const tw_rec_t *(*tick)(tw_node_t *n, uint32_t now);
+    /* 5.0: its state, short, for the module list (TWV, TWH): "on:L", "off"; NULL or "" for none */
+    const char *(*state)(const tw_node_t *n);
 } tw_module_t;
 
 /* the enabled modules (tw_modules.c) */

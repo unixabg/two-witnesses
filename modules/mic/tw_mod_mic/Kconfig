@@ -1,0 +1,37 @@
+menu "two-witnesses module: microphone (module 2)"
+
+config TW_MOD_MIC
+    bool "Microphone (I2S): sound level and sudden sounds, once a second"
+    default n
+    help
+        An I2S MEMS microphone (ICS-43434, INMP441) wired to the board: each
+        second, the sound level (average and peak), the room's usual level
+        (learned), and how often a sudden sound rose well above it. A few
+        numbers a second, in a module record (TWZ); never sound itself.
+        Built in, it is off on every board until turned on for that board
+        (tw_setid.py PORT mic on board N). Senses people.
+
+config TW_MOD_MIC_BCLK
+    int "GPIO for the bit clock (BCLK, SCK)"
+    depends on TW_MOD_MIC
+    range 0 48
+    default 4
+
+config TW_MOD_MIC_WS
+    int "GPIO for word select (LRCL, WS)"
+    depends on TW_MOD_MIC
+    range 0 48
+    default 5
+
+config TW_MOD_MIC_DATA
+    int "GPIO for the microphone's data (DOUT, SD)"
+    depends on TW_MOD_MIC
+    range 0 48
+    default 6
+    help
+        Pins: not the LED's (48 by default), not flash or PSRAM (26-37 on
+        the N16R8), not USB (19, 20), not the boot straps (0, 3, 45, 46).
+        4, 5 and 6 are free on the kit's boards. Moved here: say so in
+        module.yml's pins too, so the build's pin check sees it.
+
+endmenu

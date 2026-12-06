@@ -970,6 +970,7 @@ int tw_key_class(uint8_t key)
     case TW_K_DETECT_LOW:
     case TW_K_DETECT_HOLD:
     case TW_K_POWER_OWN:
+    case TW_K_MODULE:
         return TW_KC_BOARD;
     case TW_K_LED_TEST:
     case TW_K_LED_TRY:
@@ -1097,6 +1098,23 @@ void tw_setting_local(tw_node_t *n, uint8_t key, const uint8_t *val, int len)
         setting_take(n, n->id, key, val, len, gen_next(n->set_gen[key]));
         n->set_rep_sent = 0;
     }
+}
+
+tw_rec_t *tw_queue_module(tw_node_t *n, uint32_t now, uint8_t module, uint8_t subtype, const uint8_t *data, int len)
+{
+    uint8_t q[TW_MAX_AMPS];
+    if (len < 0) {
+        len = 0;
+    }
+    if (len > TW_MOD_DATA_MAX) {
+        len = TW_MOD_DATA_MAX;
+    }
+    q[0] = module;
+    q[1] = subtype;
+    if (len) {
+        memcpy(q + 2, data, (size_t)len);
+    }
+    return tw_queue_aux(n, now, TW_KIND_MODULE, q, len + 2);
 }
 
 uint16_t tw_setting_u16(const tw_node_t *n, uint8_t key)
@@ -1760,6 +1778,23 @@ int tw_format_record(const tw_rec_t *r, char *out, int max)
             }
             out[k] = 0;
             i += TW_CMD_HDR + len;
+        }
+        if (k > 0 && k < max - 1) {
+            out[k++] = '\n';
+            out[k] = 0;
+        }
+        return k;
+    }
+    if ((r->kind & TW_KIND_MASK) == TW_KIND_MODULE) {
+        /* 5.0: TWZ,board,boot,record number,module,subtype,its txseq,the timekeeper's clock,data (hex) */
+        if (r->n < 2) {
+            return 0;
+        }
+        int k = snprintf(out, (size_t)max, "TWZ,%u,%u,%lu,%u,%u,%lu,%lu,", r->rx, r->boot, (unsigned long)r->recseq,
+                         r->q[0], r->q[1], (unsigned long)r->txseq, (unsigned long)r->net_us);
+        for (int i = 2; i < r->n && k > 0 && k < max - 3; i++) {
+            out[k++] = HEX[r->q[i] >> 4];
+            out[k++] = HEX[r->q[i] & 15];
         }
         if (k > 0 && k < max - 1) {
             out[k++] = '\n';

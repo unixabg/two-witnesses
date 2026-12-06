@@ -805,6 +805,21 @@ static void led_load(void)
         tw_setting_init(&s_node, TW_K_POWER_OWN, &own, 1, go);
         s_node.set_pending = 1;         /* the radio takes it at the first apply_settings() */
     }
+    {                                   /* 5.0: the last module setting taken (key 9), and its generation:
+                                           the report says it; each module keeps its own in flash */
+        uint8_t v[TW_CMD_VAL] = {0}, gm = 0;
+        size_t vl = sizeof(v);
+        if (nvs_open("tw", NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_blob(h, "k9v", v, &vl) != ESP_OK || vl > TW_CMD_VAL) {
+                vl = 0;
+            }
+            nvs_get_u8(h, "k9g", &gm);
+            nvs_close(h);
+        } else {
+            vl = 0;
+        }
+        tw_setting_init(&s_node, TW_K_MODULE, v, (int)vl, vl ? gm : 0);
+    }
     for (int m = 0; m < tw_modules_n; m++) {     /* the modules' settings, from flash */
         if (tw_modules[m]->init) {
             tw_modules[m]->init(&s_node);
@@ -814,9 +829,28 @@ static void led_load(void)
 
 /* what the board says about itself every 5 s (TWV): firmware and build (2.5-2.7 added its LED
    setting; 3.0: that is in its reports, TWX) */
+static int modules_text(char *out, int max)
+{
+    int k = 0;
+    out[0] = 0;
+    for (int m = 0; m < tw_modules_n && k < max - 1; m++) {
+        const tw_module_t *t = tw_modules[m];
+        const char *st = t->state ? t->state(&s_node) : NULL;
+        k += snprintf(out + k, (size_t)(max - k), "%s+%s/%u%s%s", k ? " " : "", t->name, t->version,
+                      st && *st ? ":" : "", st && *st ? st : "");
+    }
+    return k;
+}
+
+/* 5.0: "firmware|build|modules": "tw_node 5.0|Dec  6 2026 15:00:00|+csi/1 +mic/1:off" */
 static void info_update(void)
 {
-    tw_set_info(&s_node, FW_VERSION "|" __DATE__ " " __TIME__);
+    char t[TW_INFO_MAX + 1], mods[80];
+    modules_text(mods, sizeof(mods));
+    snprintf(t, sizeof(t), "%s|%s %s|%s", FW_VERSION, __DATE__, __TIME__, mods);
+    if (strcmp(t, s_node.info)) {
+        tw_set_info(&s_node, t);        /* sent again at once: a module's state changed */
+    }
 }
 
 static void led_save(void);
@@ -1024,11 +1058,21 @@ static void led_apply(void)
             ESP_LOGW(TAG, "own transmit power off: the group's");
         }
     }
+    if (ch & (1u << TW_K_MODULE)) {     /* 5.0: a module setting: the core keeps the last, and its generation */
+        nvs_handle_t h;
+        if (nvs_open("tw", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_blob(h, "k9v", s_node.set_val[TW_K_MODULE], s_node.set_len[TW_K_MODULE]);
+            nvs_set_u8(h, "k9g", s_node.set_gen[TW_K_MODULE]);
+            nvs_commit(h);
+            nvs_close(h);
+        }
+    }
     for (int m = 0; m < tw_modules_n; m++) {     /* the modules keep theirs */
         if (tw_modules[m]->keys_changed) {
             tw_modules[m]->keys_changed(&s_node, ch);
         }
     }
+    info_update();                      /* 5.0: a module's state may have changed (TWV) */
     if ((ch & (1u << TW_K_LED_TRY)) && s_led_ch) {
         memcpy(s_led_try_rgb, s_node.set_val[TW_K_LED_TRY], 3);
         s_led_try = 10;
@@ -1717,17 +1761,19 @@ static void hello(void)
 {
     uint8_t mac[6];
     esp_efuse_mac_get_default(mac);
-    char line[220];
+    char line[320];
     /* ...,max payload, 2.2: PSRAM found (bytes; 0 = none), 2.4: the LED's pin (0 = none), brightness,
        3.3: its group, 4.0: the program slot it runs, 1 while that program has still to prove itself,
        its update key's fingerprint (none) */
     const esp_partition_t *run = esp_ota_get_running_partition();
     char fp[12];
     upk_print(fp, sizeof(fp));
-    int k = snprintf(line, sizeof(line), "TWH,%u,%02x:%02x:%02x:%02x:%02x:%02x,%s,%s %s,%d,%lu,%u,%u,%u,%s,%u,%s\n",
+    char mods[80];                      /* 5.0: and its modules (as TWV says them) */
+    modules_text(mods, sizeof(mods));
+    int k = snprintf(line, sizeof(line), "TWH,%u,%02x:%02x:%02x:%02x:%02x:%02x,%s,%s %s,%d,%lu,%u,%u,%u,%s,%u,%s,%s\n",
                      s_id, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], FW_VERSION, __DATE__, __TIME__,
                      s_max_payload, (unsigned long)(esp_psram_is_initialized() ? esp_psram_get_size() : 0),
-                     s_led_pin, s_led_bright, s_node.group, run ? run->label : "?", s_up_verify_pending, fp);
+                     s_led_pin, s_led_bright, s_node.group, run ? run->label : "?", s_up_verify_pending, fp, mods);
     out(line, k);
 }
 
@@ -1861,6 +1907,12 @@ static void work_task(void *arg)
                     out(line, tw_format_record(a, line, sizeof(line)));
                 }
             }
+            for (int m = 0; m < tw_modules_n; m++) {     /* 5.0: the modules' records (TWZ) */
+                const tw_rec_t *a = tw_modules[m]->tick ? tw_modules[m]->tick(&s_node, now) : NULL;
+                if (a && s_node.is_exit) {
+                    out(line, tw_format_record(a, line, sizeof(line)));
+                }
+            }
             tw_up_tick(&s_node, now);           /* 4.0 */
             up_prove(now);
             led_apply();                        /* 2.5: settings that came by record */
@@ -1944,9 +1996,9 @@ void app_main(void)
     }
     s_node.group = board_group();       /* 3.3: before the radio (its address carries it) */
     s_node.access_us = X_ACCESS_US;
-    tw_set_info(&s_node, FW_VERSION "|" __DATE__ " " __TIME__);     /* sent to the computer every 5 s */
     up_load();                          /* 4.0: its update key, the update it runs, still to prove? */
     load_settings();
+    info_update();                      /* sent to the computer every 5 s (5.0: with its modules) */
     s_q = xQueueCreate(48, sizeof(ev_t));
     wifi_init();
     espnow_init();

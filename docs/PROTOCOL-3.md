@@ -124,6 +124,7 @@ LED fields in TWV are dropped in 3.0 (kept until then).
 | 6 | board | detect threshold (3.4), 1 byte: x10 of the quiet level, 15-100 (3.0x until given) | `detect X` [`board N\|all`] |
 | 7 | action | relearn (3.4), 0 bytes: learn every link's quiet level again (60 s) | `relearn` [`board N\|all`] |
 | 8 | board | low threshold (3.5), 1 byte: x10 of the quiet level, 1-9, 0 = off (0.5x until given) | `detect low X\|off` [`board N\|all`] |
+| 9 | board | a module's setting (5.0, docs/MODULES.md): the module's id, its own key, then its value (up to 6 bytes). The microphone (module 2, own key 1): on (0/1), slot (0 left, 1 right) | `mic on [right]`, `mic off` [`board N\|all`] |
 | 11 | board | detection hold (4.7, the CSI module's), 1 byte: minutes, 0-240, 0 = none (30 until given) | `detect hold MIN\|off` [`board N\|all`] |
 | 10 | board | own power (4.6), 1 byte: quarter dBm, 8-80; 0 = the group's (key 16), which it comes before, for that board only | `power DBM board N\|all`, `power group board N\|all` |
 | 16 | network | power, 1 byte (quarter dBm) | `power DBM`, `power default` |
@@ -136,6 +137,28 @@ LED fields in TWV are dropped in 3.0 (kept until then).
 Without `board ...`, a board key or action is for the board on the cable (as
 now); network keys are always for every board. A future feature adds a key
 and a command here.
+
+### Module records (5.0)
+
+Record kind 8 is a module's (docs/MODULES.md): `q[0]` the module's id, `q[1]`
+its subtype, then its data; `txseq` is the module's own. The exit prints it as
+
+```
+TWZ,board,boot,record number,module,subtype,txseq,timekeeper clock,data (hex)
+```
+
+It is queued, sent twice, relayed and de-duplicated like any record. Boards
+before 5.0 relay it and print it as a `TWR` of kind 8, which the computer
+skips. The microphone's (module 2, subtype 1), once a second while it is on,
+9 bytes: flags (0x01 right slot, 0x02 silent: no signal that second, 0x04 a
+sudden sound, 0x08 at full scale), then three int16, dBFS x10, low byte
+first: the second's level (rms), its peak, the room's usual level (learned:
+down fast, up 1.2 dB a minute); then how many of its ten 100 ms blocks were
+15 dB over the usual level, and how many blocks it had (10). Never sound.
+
+`TWV` (every 5 s) says a board's modules after its firmware and build:
+`TWV,board,boot,record,tw_node 5.0,build,+csi/1 +mic/1:on:L` (name/version,
+and a module's state); `TWH` says the same at its end.
 
 ### Updates over the air (4.0)
 

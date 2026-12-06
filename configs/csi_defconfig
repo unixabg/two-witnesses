@@ -1,4 +1,8 @@
-# csi_defconfig: today's board, the core and CSI sensing (tw_node-s3-ch11.bin).
+# csi_defconfig: the kit's board, the core and CSI sensing (tw_node-s3-ch11.bin), and (5.0) the
+# microphone module.
 # The kit's choices only (CONFIG_TW_*); the other build settings are in
 # firmware/tw_node/sdkconfig.defaults, under every configuration.
 CONFIG_TW_MOD_CSI=y
+# 5.0: the microphone module, built in and off on every board until turned on for a board
+# with a microphone wired (tw_setid.py PORT mic on board N)
+CONFIG_TW_MOD_MIC=y

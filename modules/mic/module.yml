@@ -1,0 +1,10 @@
+# the microphone module (docs/MODULES.md, modules/mic/README.md)
+id: 2
+name: mic
+version: 1
+title: Microphone (I2S): sound level and sudden sounds, once a second, never audio
+senses_people: yes
+kinds:                 # none of its own: it sends kind 8 (TWZ)
+keys:                  # none of its own: it takes key 9 (its id, own key 1: on, slot)
+budget: 40             # one record a second (about 40 bytes with its header), well under a frame
+pins: 4, 5, 6          # BCLK, WS, data (the menu's defaults; the menu can move them)

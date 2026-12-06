@@ -108,7 +108,7 @@
 #define TW_KIND_MASK        0x0F        /* the kind itself (FULL, LLTF, INFO); the bits above are flags */
 #define TW_KIND_INFO        2           /* 2.2+: not a measurement: the board's firmware and build, as
                                            text in q[] (n bytes); printed as TWV, never as TWR */
-#define TW_INFO_MAX         64
+#define TW_INFO_MAX         120         /* 5.0: 120 (the module list); 64 before: older boards cut it there */
 #define TW_INFO_EVERY_US    5000000u    /* how often each board sends it */
 #define TW_KIND_SCORE       3           /* 2.2+: not a measurement: once a second, this board's movement
                                            score for each board it heard (q[i]: board i+1, x10; 0 =
@@ -136,6 +136,12 @@
                                            has, q[7..8] of how many, q[9] 1 if it has the manifest, then
                                            a bit per chunk it has (chunk i: byte 10 + i/8, bit i%8).
                                            Printed as TWP */
+#define TW_KIND_MODULE      8           /* 5.0: not a measurement: a module's (docs/MODULES.md): q[0] the
+                                           module's id, q[1] its subtype, q[2..] its data (up to
+                                           TW_MOD_DATA_MAX bytes); txseq the module's own (a counter, a
+                                           time). Printed as TWZ. 4.x boards relay it and print it as a
+                                           TWR of kind 8, which the computer skips */
+#define TW_MOD_DATA_MAX     (TW_MAX_AMPS - 2)
 #define TW_KIND_CMD         5           /* 2.5.1+: settings and commands for boards (docs/PROTOCOL-3.md):
                                            entries of TW_CMD_HDR bytes and a value: target (0 = all),
                                            key, flags (TW_CF_REPORT), generation, seconds left to pass
@@ -159,7 +165,11 @@
 #define TW_K_RELEARN        7           /* action (3.4): learn every link's quiet level again, no value */
 #define TW_K_DETECT_LOW     8           /* board (3.5): its steadier-than-quiet threshold, x10 of quiet,
                                            1 byte (0: off; 1..TW_LOW_MAX; never given: TW_LOW_DEFAULT) */
-/* key 9: a module's setting (docs/MODULES.md, to come) */
+#define TW_K_MODULE         9           /* board (5.0): a module's setting (docs/MODULES.md): q[0] the
+                                           module's id, q[1] its own key, then its value (up to 6
+                                           bytes). One key for every module: a module takes the ones
+                                           with its id (keys_changed) and keeps its own in flash; the
+                                           core keeps the last one taken and its generation */
 #define TW_K_DETECT_HOLD    11          /* board (4.7): the CSI module's detection hold, 1 byte, minutes
                                            (0..TW_DHOLD_MAX; 0: none; never given: TW_DHOLD_DEFAULT) */
 #define TW_K_POWER_OWN      10          /* board (4.6): its own transmit power, 1 byte, quarter dBm
@@ -617,6 +627,9 @@ uint8_t  tw_chan_step(tw_node_t *n, uint32_t now, int *quiet);
    and a record that is not a measurement queued: its kind, and len bytes of content */
 tw_qent_t *tw_new_entry(tw_node_t *n);
 tw_rec_t *tw_queue_aux(tw_node_t *n, uint32_t now_local_us, uint8_t kind, const uint8_t *data, int len);
+/* 5.0: queue a module's record (TW_KIND_MODULE): its id, its subtype, len bytes (up to TW_MOD_DATA_MAX) */
+tw_rec_t *tw_queue_module(tw_node_t *n, uint32_t now_local_us, uint8_t module, uint8_t subtype,
+                          const uint8_t *data, int len);
 
 /* 3.3: is this frame (its header peeked) of this board's group? If not, it is counted (TWS) and
    the caller drops it */

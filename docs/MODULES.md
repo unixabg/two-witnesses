@@ -1,7 +1,9 @@
 # Modules: two-witnesses as a carrier platform
 
 Status: on the next branch (v5.7-next). Stages 1-3 below are done (stage 3
-waits for its night on real boards); nothing here is in a released image yet.
+waits for its night on real boards); stage 4 and the microphone (stage 6)
+are in, as tw_node 5.0's (below: what of them is done); nothing here is in a
+released image yet.
 Each stage says what it changes and how it is checked.
 
 ## The idea
@@ -13,7 +15,7 @@ movement scores, detections). The mesh is useful by itself. Split it:
 - **the core**: the mesh, the radio, and CSI *receiving* for the health of
   the links (always built);
 - **modules**: what a board does with the mesh (CSI sensing is the first;
-  a sound level from an ICS-43434 is the second; anyone can add one).
+  a microphone's sound level, module 2, is the second; anyone can add one).
 
 A build chooses its modules in a menu, as the Linux kernel's does: ESP-IDF
 already uses the kernel's Kconfig language (`idf.py menuconfig`), so each
@@ -122,7 +124,7 @@ holds (the core keeps 120 bytes for its own records).
 |---|---|---|
 | 0 | the core | |
 | 1 | csi | CSI sensing |
-| 2 | sound_level | the ICS-43434's level, dB once a second, never audio |
+| 2 | mic | an I2S microphone (ICS-43434, INMP441): its level, dB once a second, never audio (5.0) |
 | 3-199 | given out here, one per module merged into the kit | |
 | 200-254 | free for experiments: anyone, no need to ask | |
 | 255 | reserved | |
@@ -141,6 +143,8 @@ typedef struct tw_module {
     void (*keys_changed)(tw_node_t *n, uint32_t changed);    /* settings taken: keep its own */
     int  (*command)(tw_node_t *n, char *cmd, char *reply, int max, int *after);  /* TWSET ... */
     int  (*led)(const tw_node_t *n, uint8_t bright, uint8_t c[3]);   /* its color; 1: flash */
+    const tw_rec_t *(*tick)(tw_node_t *n, uint32_t now);  /* 5.0: once a second; a record it queued */
+    const char *(*state)(const tw_node_t *n);              /* 5.0: "on:L", "off": in TWV and TWH */
 } tw_module_t;
 ```
 
@@ -283,7 +287,7 @@ ESP-IDF v5.5.6 (`IDF_EXPORT=~/esp-idf/export.sh` by default).
 
 A module that senses people says so (`senses_people: yes`), and every tool
 that shows a board shows it. A module should send what it needs and no
-more: the sound-level module sends one dB value a second and never audio
+more: the microphone module sends a few numbers a second and never audio
 (the mesh could not carry audio anyway: 16 kHz of 16-bit sound is 32 KB/s a
 board, many times a board's share of the air).
 
@@ -305,9 +309,22 @@ board, many times a board's share of the air).
 4. **Module records**: kind 8, `TWZ`, key 9, the module lists in `TWV` and
    `TWH`, and `tw_setid.py` / `check` reading them. Gate: a mixed group (4.4
    and 5.0 boards) for a night; the simulator with an unknown module.
+   **5.0 has**: kind 8 and `TWZ` (`tw_queue_module`), key 9 (one value: the
+   core keeps the last taken and its generation in flash, each module its
+   own), the module lists in `TWV` and `TWH` (each module's `state` hook),
+   two hooks more (`tick`, once a second, may send a record; `state`), and
+   `tw_setid.py` showing each board's modules and the microphone's level.
+   The simulator's `--mic B,B` sends the microphone's record from those
+   boards (made up: a quiet room, a sudden sound a second in ten), so the
+   path from a board to the computer is checked without one. Not yet: the
+   plug-ins (stage 5: the dashboard reads the microphone's record itself),
+   `check` comparing modules, and updates checking a board's build (until
+   then: one image for every board, the microphone on only where wired).
 5. **Plug-ins** for `dash.py`, `replay.py`, `view.py`; the CSI views move
    to the CSI plug-in. Gate: the dashboard and a replay of a 4.4 run look
    as they did.
-6. **sound_level**, the second module. Gate: a night with it on one board,
-   and a build with CSI sensing off (the mesh as transport only).
+6. **mic**, the second module (5.0: in; modules/mic/README.md). Built into
+   the kit's image (`configs/csi_defconfig`), off on every board until
+   turned on for one (`tw_setid.py PORT mic on board N`). Gate: a night with
+   it on one board; checked first on the bench with `firmware/mic_test`.
 7. **Release**: tw_node 5.0, two-witnesses v6 on main.

@@ -344,6 +344,16 @@ def spark(vals, width, lo, hi, chars):
     return "".join(out).rjust(width)
 
 
+def mic_words(b, now):
+    """5.0: a board's microphone (module 2), its last second: level, a sudden sound in the last 3 s"""
+    m = b.get("mic")
+    if not m or now - m[3] > 5:
+        return ""
+    if m[0] & 0x02:
+        return ", mic SILENT"
+    return f", mic {m[1]:.0f} dB" + (" SOUND" if now - b.get("mic_event", 0) <= 3 else "")
+
+
 def det_columns(times, span, width, now=None):
     """the columns of a sparkline (span seconds over width columns, newest at the right) that
     hold a second the boards marked a detection (times: whole seconds, computer's clock)"""
@@ -530,6 +540,8 @@ class Screen:
         x = 1
         for bid in sorted(k for k in boards if isinstance(k, int)):
             b = boards[bid]
+            if "t" not in b:
+                continue                    # known from its records only (TWV, TWZ): not heard yet
             age = now - b["t"]
             tag = (" exit" if b.get("exit") else "") + (" time" if b.get("leader") else "")
             home = boards["delivery"].home_pct(bid) if "delivery" in boards else None
@@ -540,6 +552,7 @@ class Screen:
                    + (f", tx {b['own_q'] / 4:g} dBm OWN" if b.get("own_q") else
                       f", tx {b['power_q'] / 4:g} dBm" if b.get("power_q") else "")
                    + (", relay OFF" if b.get("relay") == 0 else "")
+                   + mic_words(b, now)
                    + (f", 2nd {b['x_s']:.0f}/s" if b.get("x_s") else "")
                    + (f", FIRMWARE {b['fw']}" if b.get("fw") and st and b["fw"] != boards.get(st["id"], {}).get("fw")
                       else "")
@@ -976,6 +989,20 @@ def run(scr, a):
                                                            collections.deque(maxlen=HIST_S))
                                         if not q or q[-1] != int(t):
                                             q.append(int(t))
+                    elif kind == "TWZ":         # 5.0: a module's record: board,boot,record,module,subtype,...
+                        dk = (int(f[0]), int(f[1]), int(f[2]))
+                        if dk not in seen:
+                            seen.add(dk)
+                            deliv.add(*dk)
+                            seen_order.append(dk)
+                            if f[3] == "2" and f[4] == "1" and len(f) >= 8:   # the microphone's second
+                                d = bytes.fromhex(f[7])
+                                if len(d) >= 9:
+                                    b = boards.setdefault(int(f[0]), {})
+                                    b["mic"] = (d[0], int.from_bytes(d[1:3], "little", signed=True) / 10, d[7],
+                                                time.time())
+                                    if d[7]:
+                                        b["mic_event"] = time.time()
                     elif kind == "TWV":         # 2.2+: board,boot,record number,firmware,build
                         dk = (int(f[0]), int(f[1]), int(f[2]))
                         if dk not in seen:      # a record like any: counts for its board's delivery
