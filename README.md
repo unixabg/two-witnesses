@@ -91,6 +91,19 @@ without sudo). Then flash the boards: [FLASH-README.md](FLASH-README.md).
   left on, loudly (`2nd FORCED`, `2nd OFF`, `MEASURING 2nd`, `CAP N`); the
   health line counts `2nd sent` and `rx_err` (measurements the radio flagged)
   since the dashboard opened.
+- **Modules on the dashboard** (tw_node 5.0): a board running a module that
+  sends readings (the microphone, so far) gets a few words on its line
+  (`mic -61 dB`, `SOUND` for 3 s after a sudden one) and a panel under the
+  links, one line per board: its values now (for the microphone: level,
+  usual level, peak), how many of the last 60 s had an event, and the
+  values over the same span as the motion sparklines (`+` `-`: 1, 5, 30
+  min). Yellow columns: an event (a sudden sound); red: trouble (no signal).
+  A module's line says `NO DATA` when its board stops sending (the module
+  off, or the board not heard). Nothing to set up: the panel appears when
+  the readings do. A replay (`replay.py`) shows the same as a row per board
+  under the links. What each module shows is its plug-in's
+  (`modules/<name>/host/decode.py`; modules/README.md); a module the kit
+  has no plug-in for shows as `module 7 (no plug-in): board 3 120 records`.
 
 ## What a board's LED shows
 

@@ -976,9 +976,10 @@ def main():
         for mid in sorted(mods):
             pl = tw_plugins.load().get(mid)
             per = mods[mid]
-            if pl is None or not getattr(pl, "SERIES", None):
-                about_.append((f"module {mid}", f"no plug-in: " + ", ".join(
-                    f"board {b} {len(v)} records" for b, v in sorted(per.items()))))
+            if pl is None or not getattr(pl, "SERIES", None):    # nothing to draw over time: counted
+                about_.append((f"{pl.TITLE} ({pl.NAME}, module {mid})" if pl else f"module {mid}",
+                               ("" if pl else "no plug-in: ") + ", ".join(
+                                   f"board {b} {len(v)} records" for b, v in sorted(per.items()))))
                 continue
             ser, cols = pl.SERIES, getattr(pl, "COLUMNS", [])
             ev_k, al_k = getattr(pl, "EVENT", None), getattr(pl, "ALERT", None)

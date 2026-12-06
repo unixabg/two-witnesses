@@ -224,10 +224,11 @@ key 9.)
 - **`check`**: a warning when boards in one group have different modules (as
   for different firmware), and a note for every board whose modules sense
   people.
-- **Plug-ins**: `listen.py` keeps every line as now. `dash.py`, `replay.py`,
-  `view.py` load `modules/*/host/` for the modules the boards say they have.
-  A module without a plug-in shows as "board 3: module 7, no plug-in"; its
-  lines are kept.
+- **Plug-ins**: `listen.py` keeps every line as now. `dash.py`, `replay.py`
+  and `tw_setid.py` load `modules/*/host/decode.py` (tw_plugins.py) and show
+  each module whose records the boards send (`view.py`: not yet). A module
+  without a plug-in shows as "module 7 (no plug-in): board 3 120 records";
+  its lines are kept. How to write one: modules/README.md.
 - **Updates over the air**: `tw_update.py` reads the new image's module list
   and asks before an update adds or removes a module on a board. Adding a
   microphone is never a side effect.
