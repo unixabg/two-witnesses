@@ -8,7 +8,8 @@
 Step by step, asking before each change:
   1. the kit: the firmware image's fingerprint, esptool, the port
   2. what is on the cable: a board already running tw_node (its number,
-     group, firmware), or a new one
+     group, firmware), one running the microphone check (firmware/mic_test:
+     tw_node back, keeping its settings), or a new one
   3. flashing: a new board gets the whole image; a tw_node board, all but its
      settings (keeps its number and settings; 4.0: this also moves a 3.x board
      to the two program slots updates over the air need), the whole image (a
@@ -79,6 +80,9 @@ def hello(port, seconds=14):
     except SystemExit:
         return None
     for line in p.lines(seconds):
+        if line.startswith("mic_test") or line.startswith("mic "):
+            p.s.close()                 # the microphone bench check (firmware/mic_test): tw_node's layout
+            return dict(kind="mic_test", line=line)
         if line.startswith("TWH"):
             f = line.split(",")
             p.s.close()
@@ -175,7 +179,14 @@ def main():
     # 2. what is there
     say(f"2. Listening for a tw_node board on {port} (up to 14 s) ...")
     h = hello(port)
-    if h:
+    if h and h.get("kind") == "mic_test":
+        say("   found: the microphone check (mic_test), on tw_node's layout: its number and settings are kept")
+        say("3. Flashing: [p] tw_node back, all but its settings (keeps its number and settings),")
+        say("              [w] the whole image (a fresh start: number and settings cleared), [n] no flashing")
+        how = ask("   Which", "p", ("p", "w", "n"))
+        if how == "n":
+            sys.exit("left the microphone check on it")
+    elif h:
         say(f"   found: board {h['board']}{' (no number yet)' if h['board'] == 16 else ''}, group {h['group']}, "
             f"firmware {h['fw']}")
         say("3. Flashing: [p] all but its settings (keeps its number and settings),")

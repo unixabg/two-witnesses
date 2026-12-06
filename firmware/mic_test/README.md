@@ -31,8 +31,16 @@ Tap RST. Then watch it (Ctrl-] to quit):
 
     PORT=/dev/ttyACM1 ~/tw-kit/flash_board.sh
 
-and choose `[p]` (all but its settings); keep its group, number and settings when it asks.
-It rejoins the mesh as before.
+It recognises the microphone check and offers `[p]`: tw_node back, all but its settings.
+Keep its group, number and settings when it asks; it rejoins the mesh as before.
+
+By hand, the same two pieces the check replaced (download mode first):
+
+    IMG=~/tw-kit/tw_node-s3-ch11.bin
+    dd if=$IMG of=/tmp/tw-otadata.bin bs=4096 skip=17 count=2
+    dd if=$IMG of=/tmp/tw-app.bin bs=4096 skip=32
+    ~/scratch-esp/bin/esptool --chip esp32s3 --port /dev/ttyACM1 \
+        write-flash 0x11000 /tmp/tw-otadata.bin 0x20000 /tmp/tw-app.bin
 
 ## Build it
 
