@@ -5,6 +5,21 @@ the README has only what you need to run the kit.
 
 ## What changed in v5.7-next (work in progress, on the next branch)
 
+- **Plug-ins for the modules (docs/MODULES.md, stage 5).** A module that
+  sends records brings `modules/<name>/host/decode.py`: how to read its
+  record and what to show (its columns, the series drawn over time, what is
+  an event, what is trouble, a few words beside a board). `tw_plugins.py`
+  loads them; `dash.py` draws a panel per module the boards send records of
+  (the microphone's sound panel is now its plug-in's), `replay.py` a row per
+  module and board under the links (bars, yellow events, red alerts) and
+  the values in "This second", `tw_setid.py` the plug-in's summary. The
+  tools show what the boards' records say, whatever an image was built
+  with; a module with no plug-in shows as "module 7: N records". Checked:
+  the simulator's microphones on boards 2 and 4 (10 minutes, a walk): the
+  page has "2 sound" and "4 sound" rows, 68 and 43 seconds with a sudden
+  sound, no script errors; the dashboard with a made-up module 7 and no
+  plug-in shows it counted.
+
 - **tw_node 5.0: the microphone module, module records, the timekeeper,
   and a fix for repeated frames.** Over the air from 4.x.
   - *The microphone* (modules/mic, module 2; docs/MODULES.md stage 4 and 6):

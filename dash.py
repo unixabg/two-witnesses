@@ -64,6 +64,8 @@ import warnings
 
 import numpy as np
 
+import tw_plugins                       # 5.0: the modules' plug-ins (modules/*/host/decode.py)
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tw_map  # noqa: E402
 
@@ -344,37 +346,41 @@ def spark(vals, width, lo, hi, chars):
     return "".join(out).rjust(width)
 
 
-def mic_words(b, now):
-    """5.0: a board's microphone (module 2), its last second: level, a sudden sound in the last 3 s"""
-    m = b.get("mic")
-    if not m or now - m[3] > 5:
-        return ""
-    if m[0] & 0x02:
-        return ", mic SILENT"
-    return f", mic {m[1]:.0f} dB" + (" SOUND" if now - b.get("mic_event", 0) <= 3 else "")
+def module_words(b, now):
+    """5.0: a few words per module the board sends records of (its plug-in's summary)"""
+    out = ""
+    for mid, m in sorted(b.get("mods", {}).items()):
+        pl = tw_plugins.load().get(mid)
+        if not m["hist"] or now - m["hist"][-1][0] > 5:
+            out += f", module {mid}: {m['n']} records" if pl is None else ""
+            continue
+        try:
+            out += ", " + pl.summary(m["hist"][-1][1], now - m["event_t"] <= 3)
+        except Exception:
+            pass
+    return out
 
 
-MIC_LO, MIC_HI = -90.0, -20.0         # the sound sparkline: quiet room near the bottom, talking near the top
-
-
-def mic_columns(hist, span, width, now=None):
-    """5.0: a board's sound over the last span s in width columns: the loudest level per column,
-    and which columns had a sudden sound, which were silent (no signal)"""
+def module_columns(hist, key, event, alert, span, width, now=None):
+    """5.0: a module's series over the last span s in width columns (the largest value per
+    column), and the columns with an event, and those with an alert"""
     now = int(time.time()) if now is None else now
     step = span / width
-    lvl, sudden, silent = [None] * width, set(), set()
-    for t, level, _usual, _peak, ev, fl in hist:
+    vals, evs, bad = [None] * width, set(), set()
+    for t, v in hist:
         age = now - t
         if age < 0 or age >= span:
             continue
         c = width - 1 - int(age / step)
-        if fl & 0x02:
-            silent.add(c)
+        if alert and v.get(alert):
+            bad.add(c)
             continue
-        lvl[c] = level if lvl[c] is None else max(lvl[c], level)
-        if ev:
-            sudden.add(c)
-    return lvl, sudden, silent
+        x = v.get(key)
+        if x is not None:
+            vals[c] = x if vals[c] is None else max(vals[c], x)
+        if event and v.get(event):
+            evs.add(c)
+    return vals, evs, bad
 
 
 def det_columns(times, span, width, now=None):
@@ -575,7 +581,7 @@ class Screen:
                    + (f", tx {b['own_q'] / 4:g} dBm OWN" if b.get("own_q") else
                       f", tx {b['power_q'] / 4:g} dBm" if b.get("power_q") else "")
                    + (", relay OFF" if b.get("relay") == 0 else "")
-                   + mic_words(b, now)
+                   + module_words(b, now)
                    + (f", 2nd {b['x_s']:.0f}/s" if b.get("x_s") else "")
                    + (f", FIRMWARE {b['fw']}" if b.get("fw") and st and b["fw"] != boards.get(st["id"], {}).get("fw")
                       else "")
@@ -628,7 +634,7 @@ class Screen:
                     ch = sp[c] if sp[c] != " " else self.chars[0]
                     self.put(y, 56 + c, ch, self.color(3) | curses.A_BOLD)
             y += 1
-        y = self.draw_sound(boards, now, span, lbl, sw, y, h)
+        y = self.draw_modules(boards, now, span, lbl, sw, y, h)
         y += 1
         if getattr(self, "map_on", False):
             y = self.draw_map(links, y, h, w)
@@ -733,44 +739,64 @@ class Screen:
             levels[p] = max(levels.get(p, 0), lv)
         return levels
 
-    def draw_sound(self, boards, now, span, lbl, sw, y, h):
-        """5.0: the boards with a microphone on (module 2): level now, the room's usual, the
-        second's peak, and the level over the same span as the links' motion (one line each).
-        Yellow columns: a sudden sound (15 dB over the usual); red: no signal (SILENT)"""
-        mics = [(bid, boards[bid]) for bid in sorted(k for k in boards if isinstance(k, int))
-                if boards[bid].get("mic_hist")]
-        if not mics or y >= h - 3:
-            return y
-        y += 1
-        self.put(y, 1, f"{'sound':7s} {'level':>7s} {'usual':>7s} {'peak':>7s} {'sudden':>9s}", curses.A_BOLD)
-        self.put(y, 56, f"sound, last {lbl} ({MIC_LO:.0f} to {MIC_HI:.0f} dB)", curses.A_BOLD)
-        y += 1
-        for bid, b in mics:
-            if y >= h - 2:
+    def draw_modules(self, boards, now, span, lbl, sw, y, h):
+        """5.0: a panel per module the boards send records of, from its plug-in (tw_plugins.py):
+        one line per board: its COLUMNS now, how many events in the last minute, and its SERIES
+        over the same span as the links' motion. Yellow columns: an event; red: its alert"""
+        plugins = tw_plugins.load()
+        mids = sorted({mid for bid, b in boards.items() if isinstance(bid, int) for mid in b.get("mods", {})})
+        for mid in mids:
+            pl = plugins.get(mid)
+            rows = [(bid, boards[bid]["mods"][mid]) for bid in sorted(k for k in boards if isinstance(k, int))
+                    if mid in boards[bid].get("mods", {})]
+            if y >= h - 3:
                 break
-            t, level, usual, peak, ev, fl = b["mic_hist"][-1]
-            name = f"board {bid}"
-            if now - t > 5:
-                self.put(y, 1, f"{name:7s}  NO DATA for {now - t:.0f} s (mic off, or the board not heard)",
-                         self.color(3))
-                y += 1
-                continue
-            if fl & 0x02:
-                self.put(y, 1, f"{name:7s}  SILENT: no signal from the microphone (wiring, power?)", self.color(3))
-                y += 1
-                continue
-            recent = sum(1 for r in b["mic_hist"] if now - r[0] < 60 and r[4])
-            loud = now - b.get("mic_event", 0) <= 3
-            self.put(y, 1, f"{name:7s} {level:4.0f} dB {usual:4.0f} dB {peak:4.0f} dB")
-            self.put(y, 33, f"{recent:4d}/min", self.color(2) | curses.A_BOLD if loud else 0)
-            lv, sudden, silent = mic_columns(b["mic_hist"], span, sw, int(now))
-            sp = spark(lv, sw, MIC_LO, MIC_HI, self.chars)
-            self.put(y, 56, sp)
-            for c in sudden:
-                self.put(y, 56 + c, sp[c] if sp[c] != " " else self.chars[0], self.color(2) | curses.A_BOLD)
-            for c in silent:
-                self.put(y, 56 + c, self.chars[0], self.color(3) | curses.A_BOLD)
             y += 1
+            if pl is None:              # no plug-in: what came, nothing more
+                self.put(y, 1, f"module {mid} (no plug-in): " + ", ".join(f"board {bid} {m['n']} records"
+                                                                         for bid, m in rows), curses.A_BOLD)
+                y += 1
+                continue
+            cols, ser = getattr(pl, "COLUMNS", []), getattr(pl, "SERIES", None)
+            event, alert = getattr(pl, "EVENT", None), getattr(pl, "ALERT", None)
+            head = f"{pl.TITLE:7s} " + " ".join(f"{c['label']:>7s}" for c in cols)
+            if event:
+                head += f" {getattr(pl, 'EVENT_NAME', event):>9s}"
+            self.put(y, 1, head, curses.A_BOLD)
+            if ser:
+                self.put(y, 56, f"{ser['label']}, last {lbl} ({ser['lo']:g} to {ser['hi']:g} {ser['unit']})",
+                         curses.A_BOLD)
+            y += 1
+            for bid, m in rows:
+                if y >= h - 2:
+                    break
+                name = f"board {bid}"
+                if not m["hist"] or now - m["hist"][-1][0] > 5:
+                    age = now - m["hist"][-1][0] if m["hist"] else 0
+                    self.put(y, 1, f"{name:7s}  NO DATA" + (f" for {age:.0f} s" if age else "")
+                             + f" ({pl.NAME} off, or the board not heard)", self.color(3))
+                    y += 1
+                    continue
+                v = m["hist"][-1][1]
+                if alert and v.get(alert):
+                    self.put(y, 1, f"{name:7s}  {getattr(pl, 'ALERT_TEXT', alert)}", self.color(3))
+                    y += 1
+                    continue
+                txt = f"{name:7s} " + " ".join(f"{c['fmt'].format(v[c['key']]):>7s}" for c in cols)
+                self.put(y, 1, txt)
+                if event:
+                    n_ev = sum(1 for t, x in m["hist"] if now - t < 60 and x.get(event))
+                    self.put(y, 1 + len(txt), f" {n_ev:4d}/min",
+                             self.color(2) | curses.A_BOLD if now - m["event_t"] <= 3 else 0)
+                if ser:
+                    lv, evs, bad = module_columns(m["hist"], ser["key"], event, alert, span, sw, int(now))
+                    sp = spark(lv, sw, ser["lo"], ser["hi"], self.chars)
+                    self.put(y, 56, sp)
+                    for c in evs:
+                        self.put(y, 56 + c, sp[c] if sp[c] != " " else self.chars[0], self.color(2) | curses.A_BOLD)
+                    for c in bad:
+                        self.put(y, 56 + c, self.chars[0], self.color(3) | curses.A_BOLD)
+                y += 1
         return y
 
     def draw_csi(self, key, link, y, h, w):
@@ -1053,24 +1079,23 @@ def run(scr, a):
                                                            collections.deque(maxlen=HIST_S))
                                         if not q or q[-1] != int(t):
                                             q.append(int(t))
-                    elif kind == "TWZ":         # 5.0: a module's record: board,boot,record,module,subtype,...
-                        dk = (int(f[0]), int(f[1]), int(f[2]))
-                        if dk not in seen:
+                    elif kind == "TWZ":         # 5.0: a module's record (tw_plugins.py: its plug-in reads it)
+                        z = tw_plugins.twz(f)
+                        if z and (z[0], z[1], z[2]) not in seen:
+                            dk = (z[0], z[1], z[2])
                             seen.add(dk)
                             deliv.add(*dk)
                             seen_order.append(dk)
-                            if f[3] == "2" and f[4] == "1" and len(f) >= 8:   # the microphone's second
-                                d = bytes.fromhex(f[7])
-                                if len(d) >= 9:
-                                    b = boards.setdefault(int(f[0]), {})
-                                    lvl = int.from_bytes(d[1:3], "little", signed=True) / 10
-                                    b["mic"] = (d[0], lvl, d[7], time.time())
-                                    if d[7]:
-                                        b["mic_event"] = time.time()
-                                    # the sound panel: a second each (time, level, usual, peak, sudden, flags)
-                                    b.setdefault("mic_hist", collections.deque(maxlen=1900)).append(
-                                        (int(time.time()), lvl, int.from_bytes(d[5:7], "little", signed=True) / 10,
-                                         int.from_bytes(d[3:5], "little", signed=True) / 10, d[7], d[0]))
+                            bid, mid, vals = z[0], z[3], z[5]
+                            b = boards.setdefault(bid, {})
+                            m = b.setdefault("mods", {}).setdefault(mid, dict(hist=collections.deque(maxlen=1900),
+                                                                              n=0, event_t=0))
+                            m["n"] += 1
+                            if vals is not None:
+                                pl = tw_plugins.load().get(mid)
+                                m["hist"].append((int(time.time()), vals))
+                                if pl is not None and getattr(pl, "EVENT", None) and vals.get(pl.EVENT):
+                                    m["event_t"] = time.time()
                     elif kind == "TWV":         # 2.2+: board,boot,record number,firmware,build
                         dk = (int(f[0]), int(f[1]), int(f[2]))
                         if dk not in seen:      # a record like any: counts for its board's delivery

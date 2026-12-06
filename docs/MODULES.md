@@ -241,12 +241,15 @@ Three layers:
    (RSSI, noise, gain, errors), the log, the computer's health, and the map
    (boards and hearing).
 2. **Panels by declaration** (most modules): `decode.py` declares what it
-   gives, for example
+   gives, as the microphone's does (modules/mic/host/decode.py):
 
    ```python
-   SERIES = [dict(name="sound_db", per="board", unit="dB", lo=0, hi=100, view="spark")]
-   EVENTS = [dict(name="loud", per="board")]
-   def decode(line): ...   # a TWZ line (or the module's own) -> {"board": 3, "sound_db": 41.5}
+   ID, NAME, TITLE = 2, "mic", "sound"
+   def decode(subtype, data): ...    # one record's bytes -> {"level": -61.0, "usual": ..., "sudden": 3, ...}
+   COLUMNS = [dict(key="level", label="level", fmt="{:.0f} dB"), ...]   # a table, per board
+   SERIES = dict(key="level", label="sound", unit="dB", lo=-90.0, hi=-20.0)   # over time, per board
+   EVENT, ALERT = "sudden", "silent"   # yellow, red
+   def summary(values, recent=False): ...   # "mic -61 dB SOUND", beside the board
    ```
 
    and the dashboard draws a table, sparklines and events from that. No
@@ -322,7 +325,15 @@ board, many times a board's share of the air).
    then: one image for every board, the microphone on only where wired).
 5. **Plug-ins** for `dash.py`, `replay.py`, `view.py`; the CSI views move
    to the CSI plug-in. Gate: the dashboard and a replay of a 4.4 run look
-   as they did.
+   as they did. **In (v5.7-next), for the modules after CSI**: `tw_plugins.py`
+   loads `modules/*/host/decode.py` (ID, NAME, TITLE, `decode(subtype,
+   data)`, COLUMNS, SERIES, EVENT, ALERT, `summary()`); `dash.py` draws a
+   panel per module the boards send records of, `replay.py` a timeline row
+   per module and board and its values in "This second", `tw_setid.py` the
+   plug-in's summary. What shows comes from the boards' records, not from
+   an image's build; a module without a plug-in shows as "module 7: N
+   records". The CSI views stay where they are (the core of every tool);
+   `view.py` is not done yet. A new module needs only its decode.py.
 6. **mic**, the second module (5.0: in; modules/mic/README.md). Built into
    the kit's image (`configs/csi_defconfig`), off on every board until
    turned on for one (`tw_setid.py PORT mic on board N`). Gate: a night with

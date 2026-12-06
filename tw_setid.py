@@ -130,6 +130,8 @@ import time
 
 import serial
 
+import tw_plugins                       # 5.0: the modules' plug-ins (modules/*/host/decode.py)
+
 TRIES = 3
 K_PIN, K_BRIGHT, K_TEST, K_TRY, K_SURVEY = 1, 2, 3, 4, 5  # keys (docs/PROTOCOL-3.md, tw_proto.h TW_K_*)
 K_POWER_OWN = 10                                  # 4.6: a board's own transmit power (quarter dBm; 0: the group's)
@@ -220,10 +222,10 @@ def status(p, seconds):
                             16 <= int(q[1]) <= 20:
                         net.setdefault(int(f[1]), {})[int(q[1])] = int(q[5][:2], 16) if q[5] else 0
                 continue
-            if f[0] == "TWZ" and len(f) >= 9 and f[4] == "2" and f[5] == "1":   # 5.0: the microphone's level
-                d = bytes.fromhex(f[8])
-                if len(d) >= 9:
-                    mic[int(f[1])] = (d[0], int.from_bytes(d[1:3], "little", signed=True) / 10, d[7])
+            if f[0] == "TWZ":           # 5.0: a module's record, read by its plug-in (tw_plugins.py)
+                z = tw_plugins.twz(f[1:])
+                if z:
+                    mic.setdefault(z[0], {})[z[3]] = z[5]
                 continue
             if f[0] == "TWV" and len(f) >= 6:
                 fw[int(f[1])] = f"{f[4]} (built {f[5]})"
@@ -327,10 +329,15 @@ def show(seen):
                              if b.get("relearned") else "") + ")")
         if b.get("modules"):                        # 5.0: its modules, and the microphone's last second
             relay += f", modules {b['modules']}"
-            if b.get("mic"):
-                fl, lvl, ev = b["mic"]
-                relay += (", mic SILENT (no signal: wiring, power?)" if fl & 0x02 else
-                          f", mic {lvl:.0f} dBFS" + (f" ({ev} sudden)" if ev else ""))
+            for mid, v in sorted((b.get("mic") or {}).items()):    # each module's last record
+                pl = tw_plugins.load().get(mid)
+                if pl is None:
+                    relay += f", module {mid} sends records (no plug-in)"
+                elif v is not None:
+                    try:
+                        relay += ", " + pl.summary(v)
+                    except Exception:
+                        pass
         if b.get("led"):
             pin, br = b["led"][:2]
             relay += f", LED on GPIO {pin} (brightness {br})" if pin else ", LED off"

@@ -139,6 +139,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import analyze_csi as A  # noqa: E402  (read_lines: reads gzip cut short by a power cut)
 import tw_map  # noqa: E402  (find_boards, load_boards)
+import tw_plugins  # noqa: E402  (5.0: the modules' plug-ins, modules/*/host/decode.py)
 
 BAND = 4                # subcarriers per band
 MIN_REC = 30            # records in a second to use it (at 50 frames/s)
@@ -336,6 +337,7 @@ def read_run(folder, t_from, t_to):
     acc.inst = dict(power=[], relay=[], fw=set(), fwb={}, phy={}, detect={}, low={})   # the instrument, as the boards report it
     acc.det = {}                # 3.4: (tx, rx) -> seconds its board marked a detection on it (TWM)
     acc.low = {}                # 3.5: (tx, rx) -> seconds its board marked it steadier than quiet
+    acc.mods = {}               # 5.0: module id -> board -> {second: its plug-in's values}; None: no plug-in
     recent = {}                 # (rx, boot) -> set of record numbers seen lately (records come twice)
     total = dup = 0
     t_first = None
@@ -371,6 +373,23 @@ def read_run(folder, t_from, t_to):
                             acc.det.setdefault((tx, rx), set()).add(sec)
                         if lbits >> (tx - 1) & 1:
                             acc.low.setdefault((tx, rx), set()).add(sec)
+                continue
+            if p[1] == "TWZ":           # 5.0: a module's record, read by its plug-in
+                z = tw_plugins.twz(p[2:])
+                if not z:
+                    continue
+                try:
+                    sec = int(p[0]) // 1_000_000_000
+                except ValueError:
+                    continue
+                if (t_from and sec < t_from) or (t_to and sec >= t_to):
+                    continue
+                seen = recent.setdefault((z[0], z[1]), set())
+                if z[2] in seen:
+                    continue
+                seen.add(z[2])
+                byb = acc.mods.setdefault(z[3], {}).setdefault(z[0], {})
+                byb[sec] = z[5]         # a plug-in's values, or None (counted)
                 continue
             if len(p) != 19 or p[1] != "TWR":
                 continue
@@ -949,6 +968,52 @@ def main():
         lines = open(sp, errors="replace").read().strip().splitlines()
         scene = lines[0][:160] if lines else ""
 
+    def module_data(mods, epoch):
+        """5.0: per module and board, its plug-in's SERIES (0-100 of its range, -1: none), its
+        COLUMNS (whole numbers), and its event and alert seconds, on the page's seconds"""
+        pos_ = {int(t): i for i, t in enumerate(epoch)}
+        out_, about_ = [], []
+        for mid in sorted(mods):
+            pl = tw_plugins.load().get(mid)
+            per = mods[mid]
+            if pl is None or not getattr(pl, "SERIES", None):
+                about_.append((f"module {mid}", f"no plug-in: " + ", ".join(
+                    f"board {b} {len(v)} records" for b, v in sorted(per.items()))))
+                continue
+            ser, cols = pl.SERIES, getattr(pl, "COLUMNS", [])
+            ev_k, al_k = getattr(pl, "EVENT", None), getattr(pl, "ALERT", None)
+            bl = []
+            for b in sorted(per):
+                sv, cv = [-1] * len(epoch), [[None] * len(epoch) for _ in cols]
+                ev, al = ["0"] * len(epoch), ["0"] * len(epoch)
+                for t, v in per[b].items():
+                    i = pos_.get(t)
+                    if i is None or v is None:
+                        continue
+                    x = v.get(ser["key"])
+                    if x is not None:
+                        sv[i] = int(round(min(max((x - ser["lo"]) / (ser["hi"] - ser["lo"]), 0), 1) * 100))
+                    for k, c in enumerate(cols):
+                        y = v.get(c["key"])
+                        cv[k][i] = None if y is None else round(y)
+                    if ev_k and v.get(ev_k):
+                        ev[i] = "1"
+                    if al_k and v.get(al_k):
+                        al[i] = "1"
+                bl.append(dict(id=str(b), s=sv, c=cv, ev="".join(ev), al="".join(al),
+                               n_ev=ev.count("1"), n=len(per[b])))
+            out_.append(dict(id=mid, name=pl.NAME, title=pl.TITLE, label=ser["label"], unit=ser["unit"],
+                             lo=ser["lo"], hi=ser["hi"], ev=getattr(pl, "EVENT_NAME", ev_k) if ev_k else None,
+                             alert=getattr(pl, "ALERT_TEXT", al_k) if al_k else None,
+                             cols=[dict(label=c["label"], unit=c["fmt"].replace("{:.0f}", "").strip())
+                                   for c in cols], boards=bl))
+            about_.append((f"{pl.TITLE} ({pl.NAME}, module {mid})", ", ".join(
+                f"board {x['id']}: {x['n']} s, {x['n_ev']} with a {getattr(pl, 'EVENT_NAME', 'event')}"
+                for x in bl)))
+        return out_, about_
+    modules, mod_about = module_data(acc.mods, epoch)
+    about = list(about) + mod_about
+
     def q(x, k, mx):
         return np.where(np.isnan(x), -1, np.clip(np.round(x * k), 0, mx)).astype(int).tolist()
     loc = lambda t: dt.datetime.fromtimestamp(int(t))
@@ -968,7 +1033,7 @@ def main():
         near=near.tolist(), one=["".join("1" if x else "0" for x in row) for row in one],
         det=det_runs if has_det else None,
         low=low_runs if has_low else None, still=still, below=a.below,
-        steps=steps, notes=notes,
+        steps=steps, notes=notes, modules=modules,
         boards=[dict(id=str(k), x=v[0], y=v[1], label=v[3]) for k, v in sorted(boards.items())],
         marks=[dict(x=m[1], y=m[2], label=m[3]) for m in marks],
     )
@@ -1120,21 +1185,21 @@ PAGE = r"""<!doctype html>
   --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --muted: #898781;
   --grid: #e1e0d9; --axis: #c3c2b7; --quiet: #d6d5ce;
   --s1: #cde2fb; --s2: #86b6ef; --s3: #3987e5; --s4: #1c5cab; --s5: #0d366b;
-  --shape: #eb6834; --note: #0b0b0b; --sel: #fde7c2; --cam: #6250d6; --det: #c4314b; --low: #16855a;
+  --shape: #eb6834; --note: #0b0b0b; --sel: #fde7c2; --cam: #6250d6; --det: #c4314b; --low: #16855a; --mod: #3987e5; --mev: #d99a06;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
     --grid: #2c2c2a; --axis: #383835; --quiet: #3a3a37;
     --s1: #184f95; --s2: #2a78d6; --s3: #5598e7; --s4: #9ec5f4; --s5: #e3eefc;
-    --shape: #d95926; --note: #f0efec; --sel: #4a3410; --cam: #9085e9; --det: #f0798f; --low: #4cc38a;
+    --shape: #d95926; --note: #f0efec; --sel: #4a3410; --cam: #9085e9; --det: #f0798f; --low: #4cc38a; --mod: #5598e7; --mev: #f2c14e;
   }
 }
 :root[data-theme="dark"] {
   --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
   --grid: #2c2c2a; --axis: #383835; --quiet: #3a3a37;
   --s1: #184f95; --s2: #2a78d6; --s3: #5598e7; --s4: #9ec5f4; --s5: #e3eefc;
-  --shape: #d95926; --note: #f0efec; --sel: #4a3410; --cam: #9085e9; --det: #f0798f; --low: #4cc38a;
+  --shape: #d95926; --note: #f0efec; --sel: #4a3410; --cam: #9085e9; --det: #f0798f; --low: #4cc38a; --mod: #5598e7; --mev: #f2c14e;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink);
@@ -1278,7 +1343,7 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--axis); border-
   <div class="card"><h2>Lasting changes and notes</h2><div id="marklist"></div></div>
 </div>
 <div class="notes">
-  <p><b>What this shows:</b> which links were disturbed, when, and how much. It cannot place a person: a lit link means something moved in or near that path, or (with no shape change) somewhere its signal reflects through. Orange marks on the timeline are lasting changes (a link&rsquo;s shape stepped and stayed: something parked, moved or opened); black marks are your notes; violet marks are the watch&rsquo;s events (watch runs, with or without the camera), with your label; red lines along the top of a row are the boards&rsquo; own detections (tw_node 3.4+: a link at its board&rsquo;s threshold for 2 s; tagged &ldquo;boards&rdquo; in the events); green is steadier than quiet (something usually moving has stopped): a line along the bottom of a row is the boards&rsquo; own mark (tw_node 3.5+, their LED green), an outline is this page&rsquo;s (listed with the lasting changes).</p>
+  <p><b>What this shows:</b> which links were disturbed, when, and how much. It cannot place a person: a lit link means something moved in or near that path, or (with no shape change) somewhere its signal reflects through. Orange marks on the timeline are lasting changes (a link&rsquo;s shape stepped and stayed: something parked, moved or opened); black marks are your notes; violet marks are the watch&rsquo;s events (watch runs, with or without the camera), with your label; red lines along the top of a row are the boards&rsquo; own detections (tw_node 3.4+: a link at its board&rsquo;s threshold for 2 s; tagged &ldquo;boards&rdquo; in the events); green is steadier than quiet (something usually moving has stopped): a line along the bottom of a row is the boards&rsquo; own mark (tw_node 3.5+, their LED green), an outline is this page&rsquo;s (listed with the lasting changes). Under the links, a row per board for each module that sends readings (tw_node 5.0, e.g. the microphone: &ldquo;4 sound&rdquo;): its level as bars, yellow where it had an event (a sudden sound), red where it had no signal; &ldquo;This second&rdquo; gives its values.</p>
   <details class="about"><summary><b>About this recording</b>: the instrument as the boards reported it</summary><table id="abouttbl"></table></details>
   <p><kbd>space</kbd> play/pause &middot; <kbd>&larr;</kbd><kbd>&rarr;</kbd> &plusmn;1 s (shift &plusmn;1 min) &middot; <kbd>n</kbd><kbd>p</kbd> next/previous event &middot; click or drag the timeline to jump.</p>
 </div>
@@ -1289,6 +1354,10 @@ document.getElementById("title").textContent = D.title;
 document.getElementById("sub").textContent = D.sub;
 document.getElementById("sub").title = D.sub;
 const NAMES = D.dirs, ND = NAMES.length;
+/* 5.0: the modules' rows (tw_plugins.py): one per module and board, under the links */
+const MODS = D.modules || [], MROWS = [];
+MODS.forEach(m => m.boards.forEach(b => MROWS.push({ m, b })));
+const NM = MROWS.length;
 const N = D.size[0].length;
 const pad = n => String(n).padStart(2, "0");
 const segOf = i => { let k = 0; while (k + 1 < D.segs.length && i >= D.segs[k + 1].a) k++; return D.segs[k]; };
@@ -1482,7 +1551,10 @@ if (!mk2.length) marklist.textContent = "none";
 const cv = document.getElementById("tl"), cx = cv.getContext("2d");
 const ROWH = Math.max(5, Math.min(innerWidth <= 820 ? 9 : 15, Math.floor((innerWidth <= 820 ? 70 : 110) / ND)));
 const TL = { left: 54, right: 10, top: 34, gap: 22 };
-cv.style.height = (TL.top + ND * ROWH + 22) + "px";
+const MRH = Math.max(ROWH, 14);           // a module row: a little taller, for its bars
+const TLH = ND * ROWH + (NM ? 8 + NM * MRH : 0);
+const mY = r => TL.top + ND * ROWH + 8 + r * MRH;
+cv.style.height = (TL.top + TLH + 22) + "px";
 let tlW = 0;
 function plotW() { return tlW - TL.left - TL.right - TL.gap * (D.segs.length - 1); }
 function xOfI(i) { const s = D.segs.indexOf(segOf(i)); return TL.left + i * plotW() / N + s * TL.gap; }
@@ -1515,6 +1587,21 @@ function layoutTL() {
       }
     });
   });
+  MROWS.forEach(({ m, b }, r) => {          // 5.0: a module's series as bars; its events and alerts
+    const y = mY(r);
+    D.segs.forEach((s, k) => {
+      const px0 = TL.left + s.a * w / N + k * TL.gap, pxN = s.n * w / N;
+      for (let px = 0; px < pxN; px++) {
+        const a = s.a + Math.floor(px * N / w), e = Math.min(s.a + s.n, Math.max(a + 1, s.a + Math.floor((px + 1) * N / w)));
+        let v = -1, ev = false, al = false;
+        for (let i = a; i < e; i++) { if (b.s[i] > v) v = b.s[i]; if (b.ev[i] === "1") ev = true; if (b.al[i] === "1") al = true; }
+        if (al) { sx.fillStyle = css("--det"); sx.fillRect(px0 + px, y + MRH - 3, 1.05, 2); continue; }
+        if (v < 0) continue;
+        const hgt = Math.max(1, v / 100 * (MRH - 3));
+        sx.fillStyle = css(ev ? "--mev" : "--mod"); sx.fillRect(px0 + px, y + MRH - 1 - hgt, 1.05, hgt);
+      }
+    });
+  });
   drawTL();
 }
 function drawTL() {
@@ -1522,10 +1609,14 @@ function drawTL() {
   cx.clearRect(0, 0, tlW, H);
   cx.save(); cx.setTransform(1, 0, 0, 1, 0, 0); cx.drawImage(strips, 0, 0); cx.restore();
   cx.font = "11px system-ui, sans-serif"; cx.textBaseline = "middle";
-  const bottom = TL.top + ND * ROWH;
+  const bottom = TL.top + TLH;
   NAMES.forEach((nm, d) => {
     cx.fillStyle = css("--ink2"); cx.textAlign = "right";
     if (ROWH >= 9) cx.fillText(nm.replace("-", "→"), TL.left - 8, TL.top + d * ROWH + ROWH / 2);
+  });
+  MROWS.forEach(({ m, b }, r) => {          // 5.0: "4 sound"
+    cx.fillStyle = css("--ink2"); cx.textAlign = "right";
+    cx.fillText(`${b.id} ${m.title}`, TL.left - 8, mY(r) + MRH / 2);
   });
   // gaps between parts of the recording
   cx.fillStyle = css("--muted"); cx.textAlign = "center";
@@ -1548,9 +1639,9 @@ function drawTL() {
     if (taken[y].some(([p, q]) => a < q + 6 && b > p - 6)) return;
     taken[y].push([a, b]); cx.textAlign = "left"; cx.fillText(text, a, y);
   }
-  D.steps.forEach(s => { const x = xOfI(s.i); cx.fillStyle = css("--shape"); cx.fillRect(x - .5, TL.top - 4, 2, ND * ROWH + 4); label(x, 9, stepText(s, true)); });
-  CAM.events.forEach(c => { const x = xOfI(c.i); cx.fillStyle = css("--cam"); cx.fillRect(x - .5, TL.top - 4, 2, ND * ROWH + 4); label(x, 22, c.label || c.kind); });
-  D.notes.forEach(n => { const x = xOfI(n.i); cx.fillStyle = css("--note"); cx.fillRect(x - .5, TL.top - 4, 2, ND * ROWH + 4); label(x, 22, n.label); });
+  D.steps.forEach(s => { const x = xOfI(s.i); cx.fillStyle = css("--shape"); cx.fillRect(x - .5, TL.top - 4, 2, TLH + 4); label(x, 9, stepText(s, true)); });
+  CAM.events.forEach(c => { const x = xOfI(c.i); cx.fillStyle = css("--cam"); cx.fillRect(x - .5, TL.top - 4, 2, TLH + 4); label(x, 22, c.label || c.kind); });
+  D.notes.forEach(n => { const x = xOfI(n.i); cx.fillStyle = css("--note"); cx.fillRect(x - .5, TL.top - 4, 2, TLH + 4); label(x, 22, n.label); });
   const band = Math.max(2, ROWH / 4);
   cx.fillStyle = css("--det");              // the boards' detections: a line along the top of the row
   DET.forEach((runs, d) => runs.forEach(([a, b]) =>
@@ -1568,7 +1659,7 @@ function drawTL() {
       e.subs.forEach(s => cx.fillRect(xOfI(s.i), TL.top - 8, 1, 5));
     }
   });
-  cx.fillStyle = css("--ink"); cx.fillRect(xOfI(cur) - 1, TL.top - 8, 2, ND * ROWH + 10);
+  cx.fillStyle = css("--ink"); cx.fillRect(xOfI(cur) - 1, TL.top - 8, 2, TLH + 10);
 }
 
 /* ---------- playback ---------- */
@@ -1659,6 +1750,14 @@ function details(on) {
   const sn = STILL.filter(s => s.i <= cur && cur <= s.j);
   if (sn.length) lines.push(`<span style="color:var(--low)">&#9645;</span> steadier than quiet: ` +
     sn.map(s => `${arrow(s.d)} ${s.lo}× (${s.n} s from ${clk(s.i)})`).join(", "));
+  MROWS.forEach(({ m, b }) => {            // 5.0: each module, each board, at this second
+    if (b.al[cur] === "1") { lines.push(`<span style="color:var(--det)">&#9632;</span> board ${b.id} ${m.title}: ${m.alert}`); return; }
+    if (b.s[cur] < 0) return;
+    const vals = m.cols.map((c, k) => b.c[k][cur] === null ? null : `${c.label} ${b.c[k][cur]}${c.unit ? " " + c.unit : ""}`).filter(Boolean);
+    const ev = b.ev[cur] === "1";
+    lines.push(`<span style="color:var(${ev ? "--mev" : "--mod"})">&#9646;</span> board ${b.id} ${m.title}: ${vals.join(", ")}`
+               + (ev ? ` <b style="color:var(--mev)">${m.ev}</b>` : ""));
+  });
   const ce = CAM.events.find(c => c.i - 6 <= cur && cur <= c.j + 11);
   if (ce) lines.push(`<span style="color:var(--cam)">&#9673;</span> watch event ${ce.event}: ${ce.label || ce.kind}${ce.note ? " (" + ce.note + ")" : ""}`);
   mk2.filter(m => m.kind !== "cam" && m.kind !== "still" && Math.abs(m.i - cur) <= 30).forEach(m =>

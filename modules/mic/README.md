@@ -37,7 +37,11 @@ one line per board with its microphone on: the level now, the room's usual
 level, the second's peak, how many seconds of the last minute had a sudden
 sound, and the level over the same span as the links' motion (`+` and `-` change it:
 1, 5, 30 min), from -90 dB (bottom) to -20 dB (top). Yellow columns: a sudden
-sound; red: no signal.
+sound; red: no signal. A replay of the run (`replay.py`) has a "4 sound" row
+under the links (the level as bars, yellow at sudden sounds, red with no
+signal), and "This second" gives the level, the usual level and the peak.
+What the tools show comes from `host/decode.py`, this module's plug-in
+(tw_plugins.py).
 
 ## What it sends (module 2, subtype 1, once a second while on)
 
