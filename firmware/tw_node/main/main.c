@@ -846,12 +846,17 @@ static int modules_text(char *out, int max)
     return k;
 }
 
+/* the firmware and its build as one string in the image: tw_update.py finds it there to know what
+   a board should say once it runs the update (4.x had it so; 5.0's first build did not, and the
+   update's progress waited for nothing) */
+static const char s_fw_build[] = FW_VERSION "|" __DATE__ " " __TIME__;
+
 /* 5.0: "firmware|build|modules": "tw_node 5.0|Dec  6 2026 15:00:00|+csi/1 +mic/1:off" */
 static void info_update(void)
 {
     char t[TW_INFO_MAX + 1], mods[80];
     modules_text(mods, sizeof(mods));
-    snprintf(t, sizeof(t), "%s|%s %s|%s", FW_VERSION, __DATE__, __TIME__, mods);
+    snprintf(t, sizeof(t), "%s|%s", s_fw_build, mods);
     if (strcmp(t, s_node.info)) {
         tw_set_info(&s_node, t);        /* sent again at once: a module's state changed */
     }

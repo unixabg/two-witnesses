@@ -7,7 +7,7 @@ cabled to a computer prints everything (its own measurements and those relayed
 to it), so the other boards need only a power bank.
 
 ```
-1dd955bde260e59d29a6c1e839a65dc93ca9d4f05b0979cca8067fefc5a3501b  tw_node-s3-ch11.bin
+1f2ebdd42eb7af9bc5b6c7bbe52fed3195b2767a2f35240c7459d7df6fc5d498  tw_node-s3-ch11.bin
 ```
 Firmware tw_node 5.0: modules on the air, over the air from 4.x. The
 microphone module is built in and off on every board until turned on for a

@@ -227,6 +227,9 @@ def update(p, status, target, path):
         sys.exit("no update key yet: tw_setid.py PORT update-key (makes one and gives it to the board on the "
                  "cable; each other board learns it over its own cable once, or with flash_board.sh)")
     data, new_fw = program(path or IMAGE)
+    if not new_fw:
+        print("  note: this image does not say its firmware and build where tw_update.py looks; the progress "
+              "below cannot show 'runs it' (check with tw_setid.py PORT afterwards)")
     man = sign(key, data)
     uid = man[:4].hex()
     print(f"program: {os.path.basename(path or IMAGE)}, {len(data):,} bytes, {new_fw or 'tw_node (version not found)'}, "

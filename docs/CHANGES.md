@@ -39,6 +39,12 @@ the README has only what you need to run the kit.
     board 3 at 20 s, the timekeeper moved to 3; board 3 off 60-80 s, back to
     1, then 3 again; every link 99.7% or better.
   - The image: 0xd3a40 bytes (45% of a program slot free).
+  - *Its first build, fixed the same day:* the update's progress never said
+    "runs it" (the boards did run it): 5.0 built its TWV text from parts, so
+    the image no longer held "tw_node 5.0|build" as one string, which is how
+    tw_update.py knows what a board should say once updated; it now does
+    again (and tw_update.py says so if an image lacks it). The image's own
+    version (version.txt, in "TWUP verified") still said 4.7: now 5.0.
 
 - **listen.py leaves out old heartbeats passed on again.** A night's run
   showed boards 4 and 5, both unplugged, as heard: 12 and 10 TWN lines over
