@@ -782,7 +782,8 @@ class Screen:
                     self.put(y, 1, f"{name:7s}  {getattr(pl, 'ALERT_TEXT', alert)}", self.color(3))
                     y += 1
                     continue
-                txt = f"{name:7s} " + " ".join(f"{c['fmt'].format(v[c['key']]):>7s}" for c in cols)
+                txt = f"{name:7s} " + " ".join(
+                    f"{(c['fmt'].format(v[c['key']]) if v.get(c['key']) is not None else '-'):>7s}" for c in cols)
                 self.put(y, 1, txt)
                 if event:
                     n_ev = sum(1 for t, x in m["hist"] if now - t < 60 and x.get(event))

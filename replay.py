@@ -1006,8 +1006,8 @@ def main():
             out_.append(dict(id=mid, name=pl.NAME, title=pl.TITLE, label=ser["label"], unit=ser["unit"],
                              lo=ser["lo"], hi=ser["hi"], ev=getattr(pl, "EVENT_NAME", ev_k) if ev_k else None,
                              alert=getattr(pl, "ALERT_TEXT", al_k) if al_k else None,
-                             cols=[dict(label=c["label"], unit=c["fmt"].replace("{:.0f}", "").strip())
-                                   for c in cols], boards=bl))
+                             cols=[dict(label=c["label"], unit=re.sub(r"\{[^}]*\}", "", c["fmt"]).strip(),
+                                        sign="+" in c["fmt"]) for c in cols], boards=bl))
             about_.append((f"{pl.TITLE} ({pl.NAME}, module {mid})", ", ".join(
                 f"board {x['id']}: {x['n']} s, {x['n_ev']} with a {getattr(pl, 'EVENT_NAME', 'event')}"
                 for x in bl)))
@@ -1754,7 +1754,8 @@ function details(on) {
   MROWS.forEach(({ m, b }) => {            // 5.0: each module, each board, at this second
     if (b.al[cur] === "1") { lines.push(`<span style="color:var(--det)">&#9632;</span> board ${b.id} ${m.title}: ${m.alert}`); return; }
     if (b.s[cur] < 0) return;
-    const vals = m.cols.map((c, k) => b.c[k][cur] === null ? null : `${c.label} ${b.c[k][cur]}${c.unit ? " " + c.unit : ""}`).filter(Boolean);
+    const vals = m.cols.map((c, k) => b.c[k][cur] === null ? null
+      : `${c.label} ${c.sign && b.c[k][cur] > 0 ? "+" : ""}${b.c[k][cur]}${c.unit ? " " + c.unit : ""}`).filter(Boolean);
     const ev = b.ev[cur] === "1";
     lines.push(`<span style="color:var(${ev ? "--mev" : "--mod"})">&#9646;</span> board ${b.id} ${m.title}: ${vals.join(", ")}`
                + (ev ? ` <b style="color:var(--mev)">${m.ev}</b>` : ""));

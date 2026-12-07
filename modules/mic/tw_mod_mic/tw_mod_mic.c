@@ -7,15 +7,24 @@
  * to GND, right with it to 3V3) on the menu's pins. A task of its own reads it at 16 kHz in blocks
  * of 100 ms; each block's level feeds the room's usual level (down fast, up slowly) and counts as
  * a sudden sound when it is TW_MIC_EVENT_DB above it. Once a second the work task sends what that
- * second gave as a module record (subtype TW_MIC_SUB_LEVEL), 9 bytes:
+ * second gave as a module record (subtype TW_MIC_SUB_LEVEL), 13 bytes (module version 2; 9 in
+ * version 1, without the last two fields):
  *
  *   0     flags: TW_MIC_F_RIGHT (the slot read), TW_MIC_F_SILENT (no signal that second: wiring,
- *         power), TW_MIC_F_EVENT (a sudden sound), TW_MIC_F_CLIP (at full scale)
- *   1-2   level, dBFS x10 (int16, low byte first): the second's rms
- *   3-4   peak, dBFS x10
- *   5-6   the usual level, dBFS x10
+ *         power), TW_MIC_F_EVENT (a sudden sound), TW_MIC_F_CLIP (at full scale), TW_MIC_F_BASE
+ *         (a calibration_baseline is set), TW_MIC_F_MEASURING (measuring it now)
+ *   1-2   level, dBFS x10 (int16, low byte first): the second's rms, with the trim
+ *   3-4   peak, dBFS x10, with the trim
+ *   5-6   the usual level, dBFS x10, with the trim
  *   7     blocks that second over the usual level by TW_MIC_EVENT_DB (0..10)
  *   8     blocks that second (10; fewer: the task fell behind)
+ *   9-10  the trim, dB x10: this microphone's correction, from a side-by-side calibration
+ *   11-12 the calibration_baseline, dBFS x10 (with the trim): the place's level when empty,
+ *         measured where the board sits; the computer shows level - baseline ("above baseline")
+ *
+ * Its settings (key 9, module 2): own key 1 on and slot; 2 the trim (int16 x10); 3 the
+ * calibration_baseline: off, a value (int16 x10), or "measure now" (the mean of its next 60 s).
+ * Each is kept in flash.
  *
  * Sound itself is never kept or sent: only these numbers. Off on every board until turned on for
  * that board (key 9: module 2, own key 1, then on and slot; kept in flash), so one image serves a
@@ -36,6 +45,14 @@
 
 #define TW_MIC_ID           2
 #define TW_MIC_KEY_STATE    1           /* its own key: on (0/1), slot (0 left, 1 right) */
+#define TW_MIC_KEY_TRIM     2           /* the trim, dB x10 (int16): -20.0..+20.0 */
+#define TW_MIC_KEY_BASE     3           /* the calibration_baseline: mode, then dBFS x10 (int16) */
+#define TW_MIC_BASE_OFF     0
+#define TW_MIC_BASE_VALUE   1
+#define TW_MIC_BASE_MEASURE 2           /* measure it: the mean level of the next TW_MIC_BASE_S seconds */
+#define TW_MIC_BASE_S       60
+#define TW_MIC_F_BASE       0x10
+#define TW_MIC_F_MEASURING  0x20
 #define TW_MIC_SUB_LEVEL    1
 #define TW_MIC_F_RIGHT      0x01
 #define TW_MIC_F_SILENT     0x02
@@ -63,6 +80,11 @@ typedef struct {
 static mic_sec_t s_sec;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_sent_sec;
+static int16_t s_trim;                  /* dB x10 */
+static uint8_t s_base_mode;             /* TW_MIC_BASE_* */
+static int16_t s_base;                  /* dBFS x10, with the trim */
+static double s_meas_e;                 /* measuring: the energy so far, and its seconds */
+static int s_meas_n;
 
 static double db_of(double x)
 {
@@ -211,6 +233,9 @@ static void mic_save(void)
     if (nvs_open("tw", NVS_READWRITE, &h) == ESP_OK) {
         nvs_set_u8(h, "mic_on", s_on);
         nvs_set_u8(h, "mic_sl", s_right);
+        nvs_set_i16(h, "mic_tr", s_trim);
+        nvs_set_u8(h, "mic_bm", s_base_mode == TW_MIC_BASE_MEASURE ? TW_MIC_BASE_OFF : s_base_mode);
+        nvs_set_i16(h, "mic_bl", s_base);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -224,7 +249,13 @@ static void mic_init(tw_node_t *n)
     if (nvs_open("tw", NVS_READONLY, &h) == ESP_OK) {
         nvs_get_u8(h, "mic_on", &on);
         nvs_get_u8(h, "mic_sl", &sl);
+        nvs_get_i16(h, "mic_tr", &s_trim);
+        nvs_get_u8(h, "mic_bm", &s_base_mode);
+        nvs_get_i16(h, "mic_bl", &s_base);
         nvs_close(h);
+    }
+    if (s_base_mode != TW_MIC_BASE_VALUE) {
+        s_base_mode = TW_MIC_BASE_OFF;  /* a measurement cut by a restart: none */
     }
     s_on = on ? 1 : 0;
     s_right = sl ? 1 : 0;
@@ -238,13 +269,39 @@ static void mic_keys_changed(tw_node_t *n, uint32_t ch)
         return;
     }
     const uint8_t *v = n->set_val[TW_K_MODULE];
-    if (n->set_len[TW_K_MODULE] < 4 || v[0] != TW_MIC_ID || v[1] != TW_MIC_KEY_STATE) {
+    int len = n->set_len[TW_K_MODULE];
+    if (len < 4 || v[0] != TW_MIC_ID) {
         return;                         /* another module's */
     }
-    s_on = v[2] ? 1 : 0;
-    s_right = v[3] ? 1 : 0;
+    if (v[1] == TW_MIC_KEY_STATE) {
+        s_on = v[2] ? 1 : 0;
+        s_right = v[3] ? 1 : 0;
+        ESP_LOGW(TAG, "microphone %s (%s slot)", s_on ? "on" : "off", s_right ? "right" : "left");
+    } else if (v[1] == TW_MIC_KEY_TRIM) {
+        int16_t t = (int16_t)(v[2] | v[3] << 8), old = s_trim;
+        s_trim = t < -200 ? -200 : t > 200 ? 200 : t;
+        if (s_base_mode == TW_MIC_BASE_VALUE) {
+            s_base = (int16_t)(s_base + s_trim - old);    /* the baseline was read through the old trim */
+        }
+        ESP_LOGW(TAG, "microphone trim %+.1f dB", s_trim / 10.0);
+    } else if (v[1] == TW_MIC_KEY_BASE && len >= 5) {
+        uint8_t mode = v[2];
+        if (mode == TW_MIC_BASE_VALUE) {
+            s_base = (int16_t)(v[3] | v[4] << 8);
+            s_base_mode = TW_MIC_BASE_VALUE;
+        } else if (mode == TW_MIC_BASE_MEASURE) {
+            s_meas_e = 0;
+            s_meas_n = 0;
+            s_base_mode = TW_MIC_BASE_MEASURE;
+        } else {
+            s_base_mode = TW_MIC_BASE_OFF;
+        }
+        ESP_LOGW(TAG, "microphone calibration_baseline %s", mode == TW_MIC_BASE_MEASURE ? "measuring 60 s"
+                 : mode == TW_MIC_BASE_VALUE ? "set" : "off");
+    } else {
+        return;
+    }
     mic_save();
-    ESP_LOGW(TAG, "microphone %s (%s slot)", s_on ? "on" : "off", s_right ? "right" : "left");
 }
 
 /* "TWSET mic O S": on (0/1), slot (0 left, 1 right), for this board; with " board N gen G", given
@@ -253,6 +310,59 @@ static int mic_command(tw_node_t *n, char *cmd, char *msg, int max, int *after)
 {
     if (strncmp(cmd, "TWSET mic ", 10)) {
         return 0;
+    }
+    /* "TWSET mic trim X" (dB x10), "TWSET mic baseline off|now|X" (dBFS x10) [board N gen G] */
+    if (!strncmp(cmd, "TWSET mic trim ", 15) || !strncmp(cmd, "TWSET mic baseline ", 19)) {
+        char *bd = strstr(cmd, " board ");
+        int target = -1, gen = -1, x = 0, k, ok = 1;
+        if (bd) {
+            if (sscanf(bd, " board %d gen %d", &target, &gen) != 2 || target < 0 || target > TW_MAX_NODES ||
+                gen < 1 || gen > 255) {
+                ok = 0;
+            }
+            *bd = 0;
+        }
+        uint8_t val[5] = {TW_MIC_ID, 0, 0, 0, 0};
+        int vl = 4;
+        const char *what;
+        if (cmd[10] == 't') {
+            ok = ok && sscanf(cmd, "TWSET mic trim %d", &x) == 1 && x >= -200 && x <= 200;
+            val[1] = TW_MIC_KEY_TRIM;
+            val[2] = (uint8_t)(x & 0xff);
+            val[3] = (uint8_t)((x >> 8) & 0xff);
+            what = "trim";
+        } else {
+            char *a = cmd + 19;
+            val[1] = TW_MIC_KEY_BASE;
+            vl = 5;
+            if (!strncmp(a, "off", 3)) {
+                val[2] = TW_MIC_BASE_OFF;
+            } else if (!strncmp(a, "now", 3)) {
+                val[2] = TW_MIC_BASE_MEASURE;
+            } else {
+                ok = ok && sscanf(a, "%d", &x) == 1 && x >= -1200 && x <= 0;
+                val[2] = TW_MIC_BASE_VALUE;
+                val[3] = (uint8_t)(x & 0xff);
+                val[4] = (uint8_t)((x >> 8) & 0xff);
+            }
+            what = "baseline";
+        }
+        if (!ok) {
+            k = snprintf(msg, (size_t)max, "TWERR mic trim X (dB x10, -200..200), mic baseline off|now|X "
+                         "(dBFS x10, -1200..0) [board N gen G]\n");
+            return k > 0 && k < max ? k : 0;
+        }
+        if (target == -1) {
+            tw_setting_local(n, TW_K_MODULE, val, vl);
+            k = snprintf(msg, (size_t)max, "TWOK mic %s\n", what);
+        } else {
+            tw_setting_give(n, (uint8_t)target, TW_K_MODULE, val, vl, (uint8_t)gen);
+            char who[12];
+            snprintf(who, sizeof(who), target ? "board %d" : "all boards", target);
+            k = snprintf(msg, (size_t)max, "TWOK mic %s given to %s, generation %d\n", what, who, gen);
+        }
+        *after = 1;
+        return k > 0 && k < max ? k : 0;
     }
     char *bd = strstr(cmd, " board ");
     int target = -1, gen = -1, on = -1, sl = -1, k;
@@ -295,16 +405,30 @@ static const tw_rec_t *mic_tick(tw_node_t *n, uint32_t now)
         return NULL;                    /* nothing new (starting, or the task fell behind) */
     }
     s_sent_sec = c.sec;
-    double lvl = db_of(c.energy), pk = c.peak > 0 ? 20.0 * log10(c.peak) : TW_MIC_FLOOR_DB;
-    uint8_t d[9];
+    double tr = s_trim / 10.0;
+    double lvl = db_of(c.energy) + tr, pk = (c.peak > 0 ? 20.0 * log10(c.peak) : TW_MIC_FLOOR_DB) + tr;
+    if (s_base_mode == TW_MIC_BASE_MEASURE && !c.silent) {     /* the calibration_baseline: 60 s */
+        s_meas_e += c.energy;
+        if (++s_meas_n >= TW_MIC_BASE_S) {
+            s_base = x10(db_of(s_meas_e / s_meas_n) + tr);
+            s_base_mode = TW_MIC_BASE_VALUE;
+            mic_save();
+            ESP_LOGW(TAG, "microphone calibration_baseline %.1f dBFS", s_base / 10.0);
+        }
+    }
+    uint8_t d[13];
     d[0] = (uint8_t)((c.right ? TW_MIC_F_RIGHT : 0) | (c.silent ? TW_MIC_F_SILENT : 0) |
-                     (c.events ? TW_MIC_F_EVENT : 0) | (c.peak >= 0.999 ? TW_MIC_F_CLIP : 0));
-    int16_t a = x10(lvl), b = x10(pk), u = x10(c.usual_db);
+                     (c.events ? TW_MIC_F_EVENT : 0) | (c.peak >= 0.999 ? TW_MIC_F_CLIP : 0) |
+                     (s_base_mode == TW_MIC_BASE_VALUE ? TW_MIC_F_BASE : 0) |
+                     (s_base_mode == TW_MIC_BASE_MEASURE ? TW_MIC_F_MEASURING : 0));
+    int16_t a = x10(lvl), b = x10(pk), u = x10(c.usual_db + tr);
     d[1] = (uint8_t)a; d[2] = (uint8_t)((uint16_t)a >> 8);
     d[3] = (uint8_t)b; d[4] = (uint8_t)((uint16_t)b >> 8);
     d[5] = (uint8_t)u; d[6] = (uint8_t)((uint16_t)u >> 8);
     d[7] = c.events;
     d[8] = c.blocks;
+    d[9] = (uint8_t)s_trim; d[10] = (uint8_t)((uint16_t)s_trim >> 8);
+    d[11] = (uint8_t)s_base; d[12] = (uint8_t)((uint16_t)s_base >> 8);
     tw_rec_t *r = tw_queue_module(n, now, TW_MIC_ID, TW_MIC_SUB_LEVEL, d, sizeof(d));
     r->txseq = c.sec;
     return r;
@@ -318,7 +442,7 @@ static const char *mic_state(const tw_node_t *n)
 
 const tw_module_t tw_mod_mic = {
     .id = TW_MIC_ID,
-    .version = 1,
+    .version = 2,                       /* 2 (5.1): the trim and the calibration_baseline */
     .name = "mic",
     .senses_people = 1,
     .init = mic_init,

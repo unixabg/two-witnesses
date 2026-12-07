@@ -760,10 +760,10 @@ int main(int argc, char **argv)
                 mic_sec[who] = lnow / 1000000u;
                 int ev = ur(0, 1) < 0.1;                            /* a sudden sound, a second in ten */
                 int16_t lvl = (int16_t)(ev ? -380 + (int)ur(-30, 30) : -720 + (int)ur(-15, 15));
-                int16_t pk = (int16_t)(lvl + 120), us = -725;
-                uint8_t d[9] = {(uint8_t)(ev ? 0x04 : 0), (uint8_t)lvl, (uint8_t)((uint16_t)lvl >> 8),
-                                (uint8_t)pk, (uint8_t)((uint16_t)pk >> 8), (uint8_t)us, (uint8_t)((uint16_t)us >> 8),
-                                (uint8_t)(ev ? 3 : 0), 10};
+                int16_t pk = (int16_t)(lvl + 120), us = -725, bl = -740;   /* 5.1: version 2's 13 bytes */
+                uint8_t d[13] = {(uint8_t)((ev ? 0x04 : 0) | 0x10), (uint8_t)lvl, (uint8_t)((uint16_t)lvl >> 8),
+                                 (uint8_t)pk, (uint8_t)((uint16_t)pk >> 8), (uint8_t)us, (uint8_t)((uint16_t)us >> 8),
+                                 (uint8_t)(ev ? 3 : 0), 10, 0, 0, (uint8_t)bl, (uint8_t)((uint16_t)bl >> 8)};
                 tw_rec_t *r = tw_queue_module(&s->st, lnow, 2, 1, d, sizeof(d));
                 r->txseq = mic_sec[who];
                 char line[600];

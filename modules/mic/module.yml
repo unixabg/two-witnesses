@@ -1,7 +1,7 @@
 # the microphone module (docs/MODULES.md, modules/mic/README.md)
 id: 2
 name: mic
-version: 1
+version: 2
 title: Microphone (I2S): sound level and sudden sounds, once a second, never audio
 senses_people: yes
 kinds:                 # none of its own: it sends kind 8 (TWZ)

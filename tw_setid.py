@@ -20,6 +20,13 @@
                                                           (to 3V3); the sound level once a second, never
                                                           sound (tw_node 5.0, a build with it: the kit's has)
     ~/scratch-esp/bin/python tw_setid.py PORT mic off [board N|all]   off (the default on every board)
+    ~/scratch-esp/bin/python tw_setid.py PORT mic trim DB [board N|all]   this microphone's correction, from a
+                                                          side-by-side calibration (mic_cal.py says it;
+                                                          -20 to +20 dB, 0 = none; tw_node 5.1)
+    ~/scratch-esp/bin/python tw_setid.py PORT mic baseline now|off|DBFS [board N|all]   the place's level when
+                                                          empty (calibration_baseline): "now" measures the
+                                                          next 60 s where the board sits, with the place
+                                                          empty; the tools then show "above baseline"
     ~/scratch-esp/bin/python tw_setid.py PORT relearn [board N|all]    learn every link's quiet level again
                                                           (60 s; after moving a board, once you step away)
     ~/scratch-esp/bin/python tw_setid.py PORT check           listen 30 s and report problems: two boards with one
@@ -695,11 +702,28 @@ def mic_args(a):
         else:
             sys.exit("board N (1-16) or board all")
         rest = rest[:-2]
+    def num(x, lo, hi):
+        try:
+            v = float(x)
+        except ValueError:
+            return None
+        return v if lo <= v <= hi else None
+    if len(rest) == 2 and rest[0] == "trim" and num(rest[1], -20, 20) is not None:     # 5.1
+        v = num(rest[1], -20, 20)
+        return f"TWSET mic trim {round(v * 10)}", K_MODULE, target, f"mic trim {v:+.1f} dB", "mic", (5, 1)
+    if len(rest) == 2 and rest[0] == "baseline":                                     # 5.1
+        if rest[1] in ("now", "off"):
+            what = "mic baseline: measuring the next 60 s" if rest[1] == "now" else "mic baseline off"
+            return f"TWSET mic baseline {rest[1]}", K_MODULE, target, what, "mic", (5, 1)
+        v = num(rest[1], -120, 0)
+        if v is not None:
+            return (f"TWSET mic baseline {round(v * 10)}", K_MODULE, target, f"mic baseline {v:.1f} dBFS",
+                    "mic", (5, 1))
     if rest in (["on"], ["on", "left"], ["on", "right"], ["off"]):
         on, right = rest[0] == "on", rest[-1] == "right"
         what = f"mic on ({'right' if right else 'left'} slot)" if on else "mic off"
         return f"TWSET mic {int(on)} {int(right)}", K_MODULE, target, what, "mic", (5, 0)
-    sys.exit("mic on [right] [board N|all], or mic off [board N|all]")
+    sys.exit("mic on [right] | off | trim DB | baseline now|off|DBFS  [board N|all]")
 
 
 def survey_parse(f):

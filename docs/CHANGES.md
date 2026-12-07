@@ -5,6 +5,25 @@ the README has only what you need to run the kit.
 
 ## What changed in v5.7-next (work in progress, on the next branch)
 
+- **tw_node 5.1: the microphones calibrated.** Over the air from 4.x/5.0.
+  Two corrections kept on the board, apart: the **trim** (the microphone's
+  sensitivity, from a side-by-side calibration on the bench: `mic trim DB
+  board N`) and the **calibration_baseline** (the place's level when empty,
+  measured where the board sits: `mic baseline now board all` takes each
+  board's next 60 s). Every reading carries both (the module record is 13
+  bytes, module version 2; the plug-in reads 9 and 13), and the tools show
+  how far above the baseline it is ("above" on the dashboard and in replay,
+  "mic -40 dB (+20 over baseline)"). The usual level still follows the room
+  for sudden sounds; the baseline does not move: an empty arena's hum, then
+  the crowd, reads +40 dB however long they cheer. `mic_cal.py RUN --quiet
+  HH:MM-HH:MM --noise HH:MM-HH:MM [--spl DB]`: each microphone's floor (a
+  noisy one flagged), its level in one steady sound, and the trims to give;
+  with a meter's reading, real dB SPL. Checked on made-up readings: three
+  microphones 1 dB low, right, 2 dB high (one with a trim already, one 6 dB
+  noisier): trims +0.9, +0.0, -1.9, the noisy one flagged; with --spl 76:
+  +1.9, +1.0, -0.9. The simulator's microphones send version 2 (a baseline
+  of -74 dBFS): the dashboard's "above" column and replay's values show it.
+
 - **Plug-ins for the modules (docs/MODULES.md, stage 5).** A module that
   sends records brings `modules/<name>/host/decode.py`: how to read its
   record and what to show (its columns, the series drawn over time, what is
