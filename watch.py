@@ -34,7 +34,8 @@ Writes into OUTDIR:
   seconds.csv   every second: packets, radio motion, camera motion, flags
                 (so thresholds can be changed afterwards and re-scored)
   sheet-NN.png  contact sheets: one row per event
-  watch.log
+  watch.log     what it did, and (tw_node) a line when a board is first heard,
+                goes silent (no new record for 20 s), comes back or restarts
 """
 import argparse
 import collections
@@ -50,6 +51,8 @@ import sys
 import time
 
 import numpy as np
+
+import tw_presence
 
 STOP = [False]
 LOG = None
@@ -366,6 +369,8 @@ def main():
                 w.writerow({c: r.get(c, "") for c in cols})
 
     n_dgrams = 0
+    pres = tw_presence.Presence()       # tw_node boards silent, back, restarted: a line each in watch.log
+    pres_t = 0.0
     try:
         while not STOP[0] and time.time() < end:
             try:
@@ -396,10 +401,19 @@ def main():
             for lk in links.values():                             # no data: close the second anyway
                 if lk.cur is not None and now - lk.cur > 2:
                     lk.finish()
+            if now - pres_t >= 1:
+                pres_t = now
+                for e in pres.check(now):
+                    log(pres.say(e))
             if d is None:
                 if n_dgrams == 0 and now - started > 30 and int(now) % 60 == 0:
                     log("nothing on the tap yet: is listen.py running with --tap?")
                 continue
+            if d[:30].find(b",TW") >= 0:
+                pres.line(now)
+                k = tw_presence.line_key(d[:200].decode("ascii", errors="replace"))
+                if k:
+                    pres.feed(*k, now)
             p = parse(d)
             if p is None:
                 continue

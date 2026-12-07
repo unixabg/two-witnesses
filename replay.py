@@ -140,6 +140,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import analyze_csi as A  # noqa: E402  (read_lines: reads gzip cut short by a power cut)
 import tw_map  # noqa: E402  (find_boards, load_boards)
 import tw_plugins  # noqa: E402  (5.0: the modules' plug-ins, modules/*/host/decode.py)
+import tw_presence  # noqa: E402  (boards silent, back, restarted)
 
 BAND = 4                # subcarriers per band
 MIN_REC = 30            # records in a second to use it (at 50 frames/s)
@@ -339,6 +340,9 @@ def read_run(folder, t_from, t_to):
     acc.low = {}                # 3.5: (tx, rx) -> seconds its board marked it steadier than quiet
     acc.mods = {}               # 5.0: module id -> board -> {second: its plug-in's values}; None: no plug-in
     recent = {}                 # (rx, boot) -> set of record numbers seen lately (records come twice)
+    pres = tw_presence.Presence()   # boards silent, back, restarted (over the whole run, cut to the page later)
+    acc.presence = []
+    pres_next = 0
     total = dup = 0
     t_first = None
     for path in files:
@@ -355,6 +359,19 @@ def read_run(folder, t_from, t_to):
             if line.startswith("#"):
                 continue
             p = line.rstrip("\n").split(",")
+            if len(p) > 3 and p[1] in tw_presence.RECORD_KINDS:
+                try:
+                    t_ = int(p[0]) / 1e9
+                except ValueError:
+                    t_ = None
+                if t_ is not None:
+                    pres.line(t_)
+                    k = tw_presence.record_key(p[1], p[2:])
+                    if k:
+                        pres.feed(*k, t_)
+                    if t_ >= pres_next:
+                        pres_next = t_ + 1
+                        acc.presence += pres.check(t_)
             if len(p) > 3 and p[1] in ("TWN", "TWS", "TWH", "TWV", "TWX"):
                 instrument(acc.inst, p, t_from, t_to)
                 continue
@@ -426,9 +443,54 @@ def read_run(folder, t_from, t_to):
             acc.finish(before=last)
         print(f"  {os.path.basename(path)}: {nrec:,} records ({time.time() - t0:.0f} s)", file=sys.stderr)
     acc.finish()
+    if pres.t_line is not None:
+        acc.presence += pres.check(pres.t_line)
+    acc.presence_holes = pres.holes
     if not acc.done:
         sys.exit("no tw_node records (TWR lines) in that part of the run")
     return acc, total, dup, t_first
+
+
+def presence_text(events, t0, t1, most=40):
+    """the boards' silences and restarts (tw_presence.py) within [t0, t1): -> (About rows, timeline notes)"""
+    clk = tw_presence.clock
+    ev = sorted(events, key=lambda e: e["t"])
+    start = min((e["t"] for e in ev if e["kind"] == "first"), default=None)
+    said, notes, open_ = {}, [], {}
+    for e in ev:
+        b, t = e["board"], e["t"]
+        if e["kind"] == "first":
+            if start is not None and t - start > 60 and t0 <= t < t1:
+                said.setdefault(b, []).append(f"first heard {clk(t)}")
+                notes.append((t, f"board {b} first heard"))
+        elif e["kind"] == "silent":
+            open_[b] = t
+        elif e["kind"] == "back":
+            s0 = open_.pop(b, e["since"])
+            if t >= t0 and s0 < t1:
+                said.setdefault(b, []).append(
+                    f"silent {clk(s0)} to {clk(t)} ({tw_presence.span(t - s0)}, "
+                    + ("restarted)" if e["restarted"] else "kept running: out of reach?)"))
+                if s0 >= t0:
+                    notes.append((s0, f"board {b} silent"))
+                if t < t1:
+                    notes.append((t, f"board {b} back" + (" (restarted)" if e["restarted"] else "")))
+        elif e["kind"] == "restart" and t0 <= t < t1:
+            said.setdefault(b, []).append(f"restarted {clk(t)} (silent {tw_presence.span(e['gap'])})")
+            notes.append((t, f"board {b} restarted"))
+    for b, s0 in open_.items():
+        if s0 < t1:
+            said.setdefault(b, []).append(f"silent from {clk(s0)} to the end of the recording")
+            if s0 >= t0:
+                notes.append((s0, f"board {b} silent"))
+    if not ev:
+        return [], []
+    notes.sort()
+    text = "; ".join(f"board {b}: " + ", ".join(v) for b, v in sorted(said.items())) or \
+        f"none: every board sent throughout (silent = no new record for {tw_presence.SILENT_S} s)"
+    if len(notes) > most:
+        text += f" (the first {most} of {len(notes)} marked on the timeline)"
+    return [("boards silent or restarted", text)], notes[:most]
 
 
 def assemble(acc):
@@ -960,6 +1022,11 @@ def main():
         i = int(np.searchsorted(epoch, t_))
         if i < len(epoch):
             notes.append(dict(i=i, label=label))
+    pres_about, pres_notes = presence_text(acc.presence, int(epoch[0]), int(epoch[-1]) + 1)
+    for t_, label in pres_notes:        # a board went silent, came back, restarted
+        i = int(np.searchsorted(epoch, t_))
+        if i < len(epoch):
+            notes.append(dict(i=i, label=label))
     notes.sort(key=lambda n: n["i"])
 
     scene = ""
@@ -1013,7 +1080,7 @@ def main():
                 for x in bl)))
         return out_, about_
     modules, mod_about = module_data(acc.mods, epoch)
-    about = list(about) + mod_about
+    about = list(about) + mod_about + pres_about
 
     def q(x, k, mx):
         return np.where(np.isnan(x), -1, np.clip(np.round(x * k), 0, mx)).astype(int).tolist()
@@ -1344,7 +1411,7 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--axis); border-
   <div class="card"><h2>Lasting changes and notes</h2><div id="marklist"></div></div>
 </div>
 <div class="notes">
-  <p><b>What this shows:</b> which links were disturbed, when, and how much. It cannot place a person: a lit link means something moved in or near that path, or (with no shape change) somewhere its signal reflects through. Orange marks on the timeline are lasting changes (a link&rsquo;s shape stepped and stayed: something parked, moved or opened); black marks are your notes; violet marks are the watch&rsquo;s events (watch runs, with or without the camera), with your label; red lines along the top of a row are the boards&rsquo; own detections (tw_node 3.4+: a link at its board&rsquo;s threshold for 2 s; tagged &ldquo;boards&rdquo; in the events); green is steadier than quiet (something usually moving has stopped): a line along the bottom of a row is the boards&rsquo; own mark (tw_node 3.5+, their LED green), an outline is this page&rsquo;s (listed with the lasting changes). Under the links, a row per board for each module that sends readings (tw_node 5.0, e.g. the microphone: &ldquo;4 sound&rdquo;): its level as bars, yellow where it had an event (a sudden sound), red where it had no signal; &ldquo;This second&rdquo; gives its values.</p>
+  <p><b>What this shows:</b> which links were disturbed, when, and how much. It cannot place a person: a lit link means something moved in or near that path, or (with no shape change) somewhere its signal reflects through. Orange marks on the timeline are lasting changes (a link&rsquo;s shape stepped and stayed: something parked, moved or opened); black marks are your notes; violet marks are the watch&rsquo;s events (watch runs, with or without the camera), with your label; red lines along the top of a row are the boards&rsquo; own detections (tw_node 3.4+: a link at its board&rsquo;s threshold for 2 s; tagged &ldquo;boards&rdquo; in the events); green is steadier than quiet (something usually moving has stopped): a line along the bottom of a row is the boards&rsquo; own mark (tw_node 3.5+, their LED green), an outline is this page&rsquo;s (listed with the lasting changes). Under the links, a row per board for each module that sends readings (tw_node 5.0, e.g. the microphone: &ldquo;4 sound&rdquo;): its level as bars, yellow where it had an event (a sudden sound), red where it had no signal; &ldquo;This second&rdquo; gives its values. Notes also mark a board going silent (no new record for 20 s: power, a crash, or out of reach), coming back, and restarting; &ldquo;About this recording&rdquo; lists them.</p>
   <details class="about"><summary><b>About this recording</b>: the instrument as the boards reported it</summary><table id="abouttbl"></table></details>
   <p><kbd>space</kbd> play/pause &middot; <kbd>&larr;</kbd><kbd>&rarr;</kbd> &plusmn;1 s (shift &plusmn;1 min) &middot; <kbd>n</kbd><kbd>p</kbd> next/previous event &middot; click or drag the timeline to jump.</p>
 </div>

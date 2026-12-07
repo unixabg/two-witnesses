@@ -17,7 +17,9 @@ Writes into RUN_FOLDER (made if missing; run.sh names it by date and start time)
                                split_links.py turns those into one folder per link)
                                (a restart within the hour starts a new file,
                                csi-YYYYMMDD-HH.part2.csv.gz: never an append)
-    listen.log                 a line every 10 minutes: rate, lost, gaps
+    listen.log                 a line every 10 minutes: rate, lost, gaps; and a line
+                               when a board is first heard, goes silent (no new record
+                               for 20 s), comes back, or restarts (tw_presence.py)
 It stops at --until (next time that clock time comes round) or after
 --hours, whichever comes first; Ctrl-C also stops it cleanly.
 
@@ -45,6 +47,8 @@ import signal
 import sys
 import time
 import zlib
+
+import tw_presence
 
 RAM_FS = {"tmpfs", "ramfs", "devtmpfs"}
 # lines from tw_node, the many-board firmware: records, boards heard, status, hello, health
@@ -284,6 +288,8 @@ def main():
     buf = b""
     n_merged = 0
     beats = Heartbeats()
+    pres = tw_presence.Presence()       # boards silent, back, restarted: a line each in listen.log
+    pres_t = 0.0
     n_tw = period_tw = 0
     cpu0 = time.process_time()
     try:
@@ -331,6 +337,11 @@ def main():
                     n_merged += 1           # bytes were dropped on the way: two lines ran together
                 if line.startswith("TWN,") and not beats.keep(line, now):
                     continue                # an old heartbeat passed on again (or a board's first)
+                if tw:
+                    pres.line(now)
+                    k = tw_presence.line_key(line)
+                    if k:
+                        pres.feed(*k, now)
                 out.write(f"{stamp},{line}\n")
                 if tap is not None:
                     dgram = f"{stamp},{line}".encode()
@@ -354,6 +365,10 @@ def main():
                     last_id = pid
                 except ValueError:
                     pass
+            if now - pres_t >= 1:
+                pres_t = now
+                for e in pres.check(now):
+                    log(pres.say(e))
             if now - period_start >= 600:
                 sent = period_ok + period_lost
                 cpu = 100 * (time.process_time() - cpu0) / (now - period_start)
@@ -373,7 +388,9 @@ def main():
         out.close()
         sent = n_ok + lost
         log(f"stop: {n_ok} CSI lines, lost {lost} of {sent} ({100 * lost / max(sent, 1):.1f}%)"
-            + (f"; {n_tw} many-board lines (tw_node)" if n_tw else "") + beats.said())
+            + (f"; {n_tw} many-board lines (tw_node)" if n_tw else "") + beats.said()
+            + "".join(f"; board {b} silent since {tw_presence.clock(t)}"
+                      for b, t in sorted(pres.silent_now().items())))
         LOG.close()
 
 

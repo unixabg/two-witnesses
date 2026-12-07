@@ -64,7 +64,8 @@ import warnings
 
 import numpy as np
 
-import tw_plugins                       # 5.0: the modules' plug-ins (modules/*/host/decode.py)
+import tw_plugins
+import tw_presence                       # boards restarted (their start tag changed)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tw_map  # noqa: E402
@@ -155,10 +156,12 @@ class Delivery:
 
     def __init__(self):
         self.recent = collections.defaultdict(collections.deque)    # rx -> (time, boot, number)
+        self.pres = tw_presence.Presence(events=False)   # restarts (a board's start tag changed)
 
     def add(self, rx, boot, num):
         q = self.recent[rx]
         now = time.time()
+        self.pres.feed(rx, boot, num, now)
         if q and q[-1][1] != boot:
             q.clear()                       # the board restarted: its numbers start again
         q.append((now, boot, num))
@@ -344,6 +347,13 @@ def spark(vals, width, lo, hi, chars):
         f = (v - lo) / (hi - lo) if hi > lo else 0
         out.append(chars[int(min(max(f, 0), 0.999) * len(chars))])
     return "".join(out).rjust(width)
+
+
+def restart_words(boards, bid):
+    """how often the board restarted while the dashboard watched (its start tag changed)"""
+    d = boards.get("delivery")
+    n, t = d.pres.restarts(bid) if d else (0, None)
+    return f", RESTARTED {n}x (last {tw_presence.clock(t)})" if n else ""
 
 
 def module_words(b, now):
@@ -582,6 +592,7 @@ class Screen:
                       f", tx {b['power_q'] / 4:g} dBm" if b.get("power_q") else "")
                    + (", relay OFF" if b.get("relay") == 0 else "")
                    + module_words(b, now)
+                   + restart_words(boards, bid)
                    + (f", 2nd {b['x_s']:.0f}/s" if b.get("x_s") else "")
                    + (f", FIRMWARE {b['fw']}" if b.get("fw") and st and b["fw"] != boards.get(st["id"], {}).get("fw")
                       else "")

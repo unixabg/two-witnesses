@@ -5,6 +5,26 @@ the README has only what you need to run the kit.
 
 ## What changed in v5.7-next (work in progress, on the next branch)
 
+- **A board dropping off or restarting is named (tw_presence.py).** Every
+  board numbers its records and tags them with its start; the tools now
+  follow both. listen.py and watch.py write a line to their logs when a
+  board is first heard, goes silent (no new record for 20 s: it lost power,
+  crashed, or went out of reach), comes back ("restarted" or "same start:
+  it kept running"), or restarts without going quiet; listen.py's stop line
+  names boards still silent. The dashboard's board line adds `RESTARTED 2x
+  (last HH:MM:SS)`. Replay marks silences, returns and restarts on the
+  timeline (black notes) and lists them in "About this recording" ("board
+  2: silent 03:12:40 to the end of the recording"). Old frames passed on
+  again (one frame's records, numbers already seen) are ignored, and a new
+  start counts once its records keep rising for 1.5 s (the tag is one byte,
+  so numbers starting again also count). A hole in the whole recording (the
+  listener stopped) is nobody's silence. Computer side only: works on runs
+  already recorded. Checked on the simulator: a board off 300 s and one off
+  4 s, an old record of the first passed on later and a 50 s hole: replay
+  said "silent ... (5 min, restarted)" and "restarted (silent 4 s)" and
+  nothing else; listen.py live on a pty: silent 21 s after the board went
+  off, back with "restarted"; the dashboard showed RESTARTED 1x.
+
 - **tw_node 5.1: the microphones calibrated.** Over the air from 4.x/5.0.
   Two corrections kept on the board, apart: the **trim** (the microphone's
   sensitivity, from a side-by-side calibration on the bench: `mic trim DB
